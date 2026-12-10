@@ -280,7 +280,7 @@ app.delete('/api/admin/media',auth,wrap(async(req,res)=>{
 
 // First-party aggregate analytics: no visitor IDs, IP addresses, messages or contact data stored.
 const analyticsKinds=new Set(['session_start','page_view','product_view','photo_view','favorite_add','whatsapp_click','whatsapp_product','video_play']);
-const analyticsPages=new Set(['home','catalog','magazine','memories','product','other','reels']);
+const analyticsPages=new Set(['home','catalog','magazine','memories','product','other','reels','team']);
 app.post('/api/analytics/events',rateLimit({windowMs:60000,limit:90,standardHeaders:true,legacyHeaders:false}),wrap(async(req,res)=>{
  if(!allowed.includes(req.get('origin')||''))throw error(403,'Origen no permitido.');
  if(req.get('sec-gpc')==='1'||req.get('dnt')==='1')return res.status(204).end();
@@ -376,7 +376,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -415,6 +415,19 @@ app.put('/api/admin/season',auth,oneUpload,seasonUpload,wrap(async(req,res)=>{
  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});for(const k of Object.values(keys))await removeImage(k);throw e;}finally{client?.release();}
  // Keep previous artwork objects for rollback/manual recovery; no deletion on seasonal changes.
  res.json(seasonView((await pool.query(seasonSelect)).rows[0]));
+}));
+
+const teamSelect="SELECT enabled,title,subtitle,benefits,faq,contact_message,updated_at FROM team_page WHERE id=1";
+function teamResponse(row){const {updated_at,...data}=row;return {...data,revision:new Date(updated_at).toISOString()};}
+app.get('/api/team',wrap(async(req,res)=>{res.set('Cache-Control','no-store').json(teamResponse((await pool.query(teamSelect)).rows[0]));}));
+app.put('/api/admin/team',auth,wrap(async(req,res)=>{
+ const b=req.body||{};if(typeof b.enabled!=='boolean'||!Array.isArray(b.benefits)||b.benefits.length>6||!Array.isArray(b.faq)||b.faq.length>8)throw error(400,'Configuración inválida.');
+ const title=str(b.title,120,true),subtitle=str(b.subtitle,600,true),message=str(b.contact_message,500,true),revision=str(b.revision,60,true);
+ if(!Number.isFinite(Date.parse(revision)))throw error(400,'Revisión inválida.');
+ const benefits=b.benefits.map(x=>({title:str(x?.title,80,true),text:str(x?.text,300,true)})),faq=b.faq.map(x=>({question:str(x?.question,160,true),answer:str(x?.answer,600,true)}));
+ const row=(await pool.query("UPDATE team_page SET enabled=$1,title=$2,subtitle=$3,benefits=$4::jsonb,faq=$5::jsonb,contact_message=$6,updated_at=now() WHERE id=1 AND date_trunc('milliseconds',updated_at)=$7::timestamptz RETURNING enabled,title,subtitle,benefits,faq,contact_message,updated_at",[b.enabled,title,subtitle,JSON.stringify(benefits),JSON.stringify(faq),message,revision])).rows[0];
+ if(!row)throw error(409,'La configuración cambió. Recarga antes de guardar.');
+ res.json(teamResponse(row));
 }));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});

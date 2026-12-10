@@ -182,3 +182,21 @@ BEGIN
   CREATE TRIGGER andrea_audit_change AFTER INSERT OR UPDATE OR DELETE ON seasonal_design FOR EACH ROW EXECUTE FUNCTION andrea_audit_change();
  END IF;
 END $season_audit$;
+
+CREATE TABLE IF NOT EXISTS team_page(
+ id integer PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT true,title text NOT NULL,subtitle text NOT NULL,benefits jsonb NOT NULL DEFAULT '[]',faq jsonb NOT NULL DEFAULT '[]',contact_message text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO team_page(id,title,subtitle,benefits,faq,contact_message) VALUES(1,'Crece y emprende junto a Andrea','Conoce cómo funciona la actividad independiente de venta por catálogo Yanbal. Conversa con Andrea para conocer las condiciones, requisitos y próximos pasos antes de decidir.',
+ '[{"title":"Conoce los productos","text":"Explora el catálogo y aprende a presentar las novedades a tus clientes."},{"title":"Organiza tu actividad","text":"Consulta cómo planificar pedidos y organizar tu tiempo según tus posibilidades."},{"title":"Acompañamiento","text":"Conversa con Andrea sobre orientación y materiales disponibles para empezar."}]',
+ '[{"question":"¿Cómo puedo comenzar?","answer":"Escribe a Andrea para conocer el proceso de incorporación y los requisitos vigentes en Bolivia."},{"question":"¿Cuánto necesito invertir?","answer":"Las condiciones y posibles costos deben confirmarse con Andrea antes de inscribirte."},{"question":"¿Los ingresos están garantizados?","answer":"No. Los resultados dependen de las ventas, gastos, dedicación y condiciones comerciales aplicables."}]',
+ 'Hola Andrea, me interesa conocer cómo unirme a tu equipo Yanbal. ¿Podrías explicarme los requisitos, costos y condiciones actuales?') ON CONFLICT DO NOTHING;
+DO $team_migration$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='analytics_daily'::regclass AND conname='analytics_daily_page_check' AND pg_get_constraintdef(oid) NOT LIKE '%team%') THEN
+ ALTER TABLE analytics_daily DROP CONSTRAINT analytics_daily_page_check;
+ ALTER TABLE analytics_daily ADD CONSTRAINT analytics_daily_page_check CHECK(page IN ('home','catalog','magazine','memories','product','other','reels','team'));
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='andrea_audit_change' AND tgrelid='team_page'::regclass) THEN
+ CREATE TRIGGER andrea_audit_change AFTER INSERT OR UPDATE OR DELETE ON team_page FOR EACH ROW EXECUTE FUNCTION andrea_audit_change();
+ END IF;
+END $team_migration$;
