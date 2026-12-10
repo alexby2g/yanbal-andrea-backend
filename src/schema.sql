@@ -227,3 +227,17 @@ CREATE TABLE IF NOT EXISTS testimonials (
 );
 CREATE INDEX IF NOT EXISTS testimonials_status_idx ON testimonials(status,featured DESC,id DESC);
 CREATE INDEX IF NOT EXISTS testimonials_product_idx ON testimonials(product_id,status,id DESC);
+
+-- V3.4.1: optional ambient audio, independent of the seasonal artwork.
+CREATE TABLE IF NOT EXISTS ambient_music (
+ id smallint PRIMARY KEY CHECK(id=1),
+ enabled boolean NOT NULL DEFAULT false,
+ seasonal_only boolean NOT NULL DEFAULT true,
+ title text NOT NULL DEFAULT 'Música navideña' CHECK(char_length(title) BETWEEN 1 AND 100),
+ audio_key text,
+ volume smallint NOT NULL DEFAULT 15 CHECK(volume BETWEEN 0 AND 50),
+ loop boolean NOT NULL DEFAULT true,
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(NOT enabled OR audio_key IS NOT NULL)
+);
+INSERT INTO ambient_music(id) VALUES(1) ON CONFLICT(id) DO NOTHING;
