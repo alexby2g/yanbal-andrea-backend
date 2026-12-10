@@ -200,3 +200,11 @@ BEGIN
  CREATE TRIGGER andrea_audit_change AFTER INSERT OR UPDATE OR DELETE ON team_page FOR EACH ROW EXECUTE FUNCTION andrea_audit_change();
  END IF;
 END $team_migration$;
+
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS background_key text;
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_candy boolean NOT NULL DEFAULT true;
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_garland boolean NOT NULL DEFAULT true;
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_lights boolean NOT NULL DEFAULT true;
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_background boolean NOT NULL DEFAULT true;
+ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_level text NOT NULL DEFAULT 'balanced' CHECK(decor_level IN ('subtle','balanced','festive'));
