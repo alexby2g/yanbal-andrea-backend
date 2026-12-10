@@ -33,7 +33,7 @@ async function saveImage(file){if(!file)return null;if(!r2)throw error(503,'Conf
 async function removeImage(key){if(key&&r2){try{await r2.send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:key}));}catch(e){console.error('No se pudo limpiar objeto R2',key,e.name);}}}
 function galleryKeys(row){return row?.image_keys?.length?[...row.image_keys]:row?.image_key?[row.image_key]:[];}
 function imageUrl(key){return key&&env.R2_PUBLIC_URL?env.R2_PUBLIC_URL.replace(/\/$/,'')+'/'+key:null;}
-function publicPost(row){const {image_key,image_keys,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,image_url:image_urls[0]||null,image_urls};}
+function publicPost(row){const {image_key,image_keys,price,old_price,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls};}
 function galleryPlan(req,previous){
  const old=galleryKeys(previous), legacy=req.files?.image||[], files=req.files?.images||[];
  if(legacy.length&&files.length)throw error(400,'Usa un solo formato de carga.');
@@ -64,9 +64,8 @@ async function saveGallery(plan,created){
 }
 async function cleanupKeys(keys){for(const key of keys)await removeImage(key);}
 function str(v,max,required=false){if(v===undefined||v===null)v='';if(typeof v!=='string')throw error(400,'Texto inválido.');v=v.trim();if(v.length>max||(required&&!v))throw error(400,`Campo de texto inválido (máximo ${max}).`);return v;}
-function money(v){if(v===undefined||v===null||v==='')return null;if(typeof v!=='string'&&typeof v!=='number')throw error(400,'Precio inválido.');if(!/^\d{1,10}(\.\d{1,2})?$/.test(String(v)))throw error(400,'Precio inválido: hasta dos decimales.');return String(v);}
 function bool(v){return v===true||v==='true';}
-function postData(b){const kind=str(b.kind,20,true);if(!['product','promotion','news'].includes(kind))throw error(400,'Tipo inválido.');const price=money(b.price),old=money(b.old_price);if(old!==null&&(price===null||Number(old)<Number(price)))throw error(400,'El precio anterior debe ser mayor o igual al actual.');return [kind,str(b.title,150,true),str(b.description,10000),str(b.category,80)||'Otros',price,old,bool(b.published),bool(b.featured)];}
+function postData(b){const kind=str(b.kind,20,true);if(!['product','promotion','news'].includes(kind))throw error(400,'Tipo inválido.');const price=null,old=null;return [kind,str(b.title,150,true),str(b.description,10000),str(b.category,80)||'Otros',price,old,bool(b.published),bool(b.featured)];}
 function url(v){const s=str(v,1000);if(!s)return '';let u;try{u=new URL(s);}catch{throw error(400,'Enlace inválido.');}if(u.protocol!=='https:')throw error(400,'Utiliza enlaces HTTPS.');return u.href;}
 function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID inválido.');return req.params.id;}
 app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true});}));
@@ -89,7 +88,7 @@ app.put('/api/admin/posts/:id',auth,upload,wrap(async(req,res)=>{
   previous=(await client.query('SELECT * FROM posts WHERE id=$1 FOR UPDATE',[postId])).rows[0];
   if(!previous)throw error(404,'Publicación no encontrada.');
   keys=await saveGallery(galleryPlan(req,previous),created);
-  row=(await client.query('UPDATE posts SET kind=$1,title=$2,description=$3,category=$4,price=$5,old_price=$6,published=$7,featured=$8,image_key=$9,image_keys=$10,updated_at=now() WHERE id=$11 RETURNING *',[...p,keys[0]||null,keys,postId])).rows[0];
+  row=(await client.query('UPDATE posts SET kind=$1,title=$2,description=$3,category=$4,price=COALESCE($5::numeric,price),old_price=COALESCE($6::numeric,old_price),published=$7,featured=$8,image_key=$9,image_keys=$10,updated_at=now() WHERE id=$11 RETURNING *',[...p,keys[0]||null,keys,postId])).rows[0];
   await client.query('COMMIT');
  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await cleanupKeys(created);throw e;}finally{client?.release();}
  await cleanupKeys(galleryKeys(previous).filter(key=>!keys.includes(key)));res.json(publicPost(row));
