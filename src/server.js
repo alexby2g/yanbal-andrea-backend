@@ -274,6 +274,33 @@ app.delete('/api/admin/media',auth,wrap(async(req,res)=>{
  if(!row)throw error(404,'Solo se pueden eliminar archivos propios de la biblioteca.');
  await removeImage(row.object_key);res.status(204).end();
 }));
+
+// First-party aggregate analytics: no visitor IDs, IP addresses, messages or contact data stored.
+const analyticsKinds=new Set(['session_start','page_view','product_view','photo_view','favorite_add','whatsapp_click','whatsapp_product','video_play']);
+const analyticsPages=new Set(['home','catalog','magazine','memories','product','other']);
+app.post('/api/analytics/events',rateLimit({windowMs:60000,limit:90,standardHeaders:true,legacyHeaders:false}),wrap(async(req,res)=>{
+ if(!allowed.includes(req.get('origin')||''))throw error(403,'Origen no permitido.');
+ if(req.get('sec-gpc')==='1'||req.get('dnt')==='1')return res.status(204).end();
+ const events=req.body?.events;if(!Array.isArray(events)||events.length<1||events.length>24)throw error(400,'Lote de estadísticas inválido.');
+ const rows=[];
+ for(const e of events){
+  if(!e||!analyticsKinds.has(e.kind)||!analyticsPages.has(e.page))throw error(400,'Evento inválido.');
+  const product=['product_view','photo_view','favorite_add','whatsapp_product','video_play'].includes(e.kind);
+  const post=product?String(e.post_id??''):'0';
+  if(product&&!/^[1-9]\d{0,17}$/.test(post))throw error(400,'Producto inválido.');
+  const photo=e.kind==='photo_view'?e.photo:0;
+  if(!Number.isInteger(photo)||photo<0||photo>8||(e.kind==='photo_view'&&photo===0))throw error(400,'Foto inválida.');
+  rows.push({kind:e.kind,page:e.page,post_id:post,photo});
+ }
+ await pool.query("WITH incoming AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(kind text,page text,post_id bigint,photo int)), valid AS (SELECT i.* FROM incoming i LEFT JOIN posts p ON p.id=i.post_id AND p.published WHERE (i.post_id=0 OR p.id IS NOT NULL) AND (i.kind<>'photo_view' OR i.photo<=CASE WHEN cardinality(p.image_keys)>0 THEN cardinality(p.image_keys) WHEN p.image_key IS NOT NULL THEN 1 ELSE 0 END) AND (i.kind<>'video_play' OR p.video_key IS NOT NULL)) INSERT INTO analytics_daily(day,kind,page,post_id,photo,total) SELECT (now() AT TIME ZONE 'America/La_Paz')::date,kind,page,post_id,photo,count(*) FROM valid GROUP BY kind,page,post_id,photo ON CONFLICT(day,kind,page,post_id,photo) DO UPDATE SET total=analytics_daily.total+EXCLUDED.total",[JSON.stringify(rows)]);
+ res.status(204).end();
+}));
+app.get('/api/admin/analytics',auth,wrap(async(req,res)=>{
+ const days=Number(req.query.days??30);if(![7,30,90].includes(days))throw error(400,'Periodo inválido.');
+ const range="day BETWEEN (now() AT TIME ZONE 'America/La_Paz')::date-($1::int-1) AND (now() AT TIME ZONE 'America/La_Paz')::date";
+ const q=await pool.query("WITH a AS (SELECT * FROM analytics_daily WHERE "+range+"), dates AS (SELECT generate_series((now() AT TIME ZONE 'America/La_Paz')::date-($1::int-1),(now() AT TIME ZONE 'America/La_Paz')::date,'1 day')::date AS day), daily AS (SELECT d.day,COALESCE(sum(a.total) FILTER(WHERE kind='page_view'),0) AS views,COALESCE(sum(a.total) FILTER(WHERE kind='session_start'),0) AS sessions,COALESCE(sum(a.total) FILTER(WHERE kind='whatsapp_click'),0) AS clicks FROM dates d LEFT JOIN a ON a.day=d.day GROUP BY d.day), top AS (SELECT a.post_id,p.title,p.category,sum(a.total) FILTER(WHERE a.kind='product_view') AS views,sum(a.total) FILTER(WHERE a.kind='whatsapp_product') AS inquiries,sum(a.total) FILTER(WHERE a.kind='favorite_add') AS favorites,sum(a.total) FILTER(WHERE a.kind='photo_view') AS photos FROM a JOIN posts p ON p.id=a.post_id AND p.kind<>'news' GROUP BY a.post_id,p.title,p.category ORDER BY COALESCE(sum(a.total) FILTER(WHERE a.kind='whatsapp_product'),0) DESC,COALESCE(sum(a.total) FILTER(WHERE a.kind='product_view'),0) DESC,a.post_id LIMIT 15), photos AS (SELECT a.post_id,p.title,a.photo,sum(a.total) AS views FROM a JOIN posts p ON p.id=a.post_id WHERE a.kind='photo_view' GROUP BY a.post_id,p.title,a.photo ORDER BY views DESC,a.post_id,a.photo LIMIT 12) SELECT (SELECT COALESCE(jsonb_object_agg(kind,n),'{}'::jsonb) FROM (SELECT kind,sum(total) AS n FROM a GROUP BY kind) t) AS totals,(SELECT COALESCE(jsonb_agg(to_jsonb(d) ORDER BY d.day),'[]'::jsonb) FROM daily d) AS daily,(SELECT COALESCE(jsonb_agg(to_jsonb(t)),'[]'::jsonb) FROM top t) AS products,(SELECT COALESCE(jsonb_agg(to_jsonb(p)),'[]'::jsonb) FROM photos p) AS photos,(SELECT COALESCE(jsonb_object_agg(page,n),'{}'::jsonb) FROM (SELECT page,sum(total) AS n FROM a WHERE kind='page_view' GROUP BY page) t) AS pages",[days]);
+ res.set('Cache-Control','no-store').json({days,...q.rows[0]});
+}));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
 await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));

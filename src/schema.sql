@@ -97,3 +97,9 @@ INSERT INTO site_appearance(id) VALUES(1) ON CONFLICT DO NOTHING;
 
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS video_key text;
 CREATE TABLE IF NOT EXISTS media_assets(object_key text PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('image','video')),title text NOT NULL,bytes integer NOT NULL CHECK(bytes>0 AND bytes<=26214400),created_at timestamptz NOT NULL DEFAULT now());
+
+-- Aggregate counters only; no user identifier or message content.
+CREATE TABLE IF NOT EXISTS analytics_daily (
+ day date NOT NULL, kind text NOT NULL CHECK(kind IN ('session_start','page_view','product_view','photo_view','favorite_add','whatsapp_click','whatsapp_product','video_play')),
+ page text NOT NULL CHECK(page IN ('home','catalog','magazine','memories','product','other')), post_id bigint NOT NULL DEFAULT 0 CHECK(post_id>=0), photo smallint NOT NULL DEFAULT 0 CHECK(photo BETWEEN 0 AND 8), total bigint NOT NULL DEFAULT 0 CHECK(total>=0), PRIMARY KEY(day,kind,page,post_id,photo)
+);
