@@ -405,8 +405,12 @@ ALTER TABLE consultant_samples ADD COLUMN IF NOT EXISTS photo_mime text NOT NULL
 CREATE TABLE IF NOT EXISTS consultant_sample_settings(
  id integer PRIMARY KEY CHECK(id=1),
  enabled boolean NOT NULL DEFAULT true,show_home boolean NOT NULL DEFAULT true,show_catalog boolean NOT NULL DEFAULT true,
- title text NOT NULL DEFAULT 'Descubre nuestros demostradores' CHECK(length(title) BETWEEN 1 AND 100),
+ title text NOT NULL DEFAULT 'Descubre nuestros mostradores' CHECK(length(title) BETWEEN 1 AND 100),
  intro text NOT NULL DEFAULT 'Explora muestras de perfumes, cuidado de la piel y protección solar. Consulta con Andrea las condiciones y disponibilidad.' CHECK(length(intro) BETWEEN 1 AND 350),
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO consultant_sample_settings(id) VALUES(1) ON CONFLICT DO NOTHING;
+
+-- Correct the default label; preserve customized titles.
+ALTER TABLE consultant_sample_settings ALTER COLUMN title SET DEFAULT 'Descubre nuestros mostradores';
+UPDATE consultant_sample_settings SET title=replace(replace(title,'Demostradores','Mostradores'),'demostradores','mostradores'),updated_at=clock_timestamp() WHERE title LIKE '%demostradores%' OR title LIKE '%Demostradores%';
