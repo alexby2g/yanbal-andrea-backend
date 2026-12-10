@@ -230,7 +230,7 @@ app.put('/api/admin/appearance',auth,appearanceUpload,wrap(async(req,res)=>{
  res.json(appearanceResponse(row,intro));
 }));
 // Media library: existing assets are read-only; reuse creates independent copies.
-const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL";
+const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL UNION ALL SELECT k,'image','Diseño de temporada',NULL,updated_at,false FROM seasonal_design CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key]) k WHERE k IS NOT NULL";
 function mediaResponse(row){return {...row,url:imageUrl(row.key)};}
 async function copyMedia(key,kind,db=pool){
  if(!r2)throw error(503,'Almacenamiento no configurado.');
@@ -376,7 +376,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -393,6 +393,28 @@ app.put('/api/admin/reels/:id',auth,wrap(async(req,res)=>{
  const row=(await pool.query("UPDATE posts SET reel_enabled=$1,reel_order=$2,updated_at=now() WHERE id=$3 AND deleted_at IS NULL AND video_key IS NOT NULL AND date_trunc('milliseconds',updated_at)=$4::timestamptz RETURNING *",[b.enabled,b.order,id(req),revision])).rows[0];
  if(!row)throw error(409,'El video cambió o ya no existe. Actualiza la lista.');
  res.json(publicPost(row));
+}));
+
+const seasonUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:3,fields:2,fieldSize:4000,parts:6}}).fields([{name:'hero',maxCount:1},{name:'portrait',maxCount:1},{name:'square',maxCount:1}]);
+const seasonSelect="SELECT *,start_date::text AS start_date,end_date::text AS end_date,enabled AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN start_date AND end_date AS active FROM seasonal_design WHERE id=1";
+function seasonView(r){return {enabled:r.enabled,active:r.active,start_date:r.start_date,end_date:r.end_date,title:r.title,subtitle:r.subtitle,motion:r.motion,revision:new Date(r.updated_at).toISOString(),hero:imageUrl(r.hero_key),portrait:imageUrl(r.portrait_key),square:imageUrl(r.square_key)};}
+app.get('/api/season',wrap(async(req,res)=>{res.set('Cache-Control','no-store').json(seasonView((await pool.query(seasonSelect)).rows[0]));}));
+app.put('/api/admin/season',auth,oneUpload,seasonUpload,wrap(async(req,res)=>{
+ let b;try{b=JSON.parse(req.body.data);}catch{throw error(400,'Configuración inválida.');}
+ if(!b||typeof b.enabled!=='boolean'||typeof b.motion!=='boolean')throw error(400,'Estado inválido.');
+ const start=campaignDate(b.start_date,true),end=campaignDate(b.end_date,true),title=str(b.title,100,true),subtitle=str(b.subtitle,240),revision=str(b.revision,60,true);
+ if(end<start)throw error(400,'Revisa las fechas.');
+ const keys={},slots=['hero','portrait','square'];let client,previous,row;
+ try{
+  for(const k of slots){if(req.files?.[k]?.[0])keys[k]=await saveImage(req.files[k][0]);}
+  client=await pool.connect();await client.query('BEGIN');
+  previous=(await client.query('SELECT * FROM seasonal_design WHERE id=1 FOR UPDATE')).rows[0];
+  if(new Date(previous.updated_at).toISOString()!==revision)throw error(409,'El diseño cambió. Recarga antes de guardar.');
+  row=(await client.query('UPDATE seasonal_design SET enabled=$1,start_date=$2,end_date=$3,title=$4,subtitle=$5,motion=$6,hero_key=$7,portrait_key=$8,square_key=$9,updated_at=now() WHERE id=1 RETURNING id',[b.enabled,start,end,title,subtitle,b.motion,...slots.map(k=>keys[k]||previous[k+'_key'])])).rows[0];
+  await client.query('COMMIT');
+ }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});for(const k of Object.values(keys))await removeImage(k);throw e;}finally{client?.release();}
+ // Keep previous artwork objects for rollback/manual recovery; no deletion on seasonal changes.
+ res.json(seasonView((await pool.query(seasonSelect)).rows[0]));
 }));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});

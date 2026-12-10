@@ -171,3 +171,14 @@ BEGIN
   ALTER TABLE analytics_daily ADD CONSTRAINT analytics_daily_page_check CHECK(page IN ('home','catalog','magazine','memories','product','other','reels'));
  END IF;
 END $reels_analytics$;
+
+CREATE TABLE IF NOT EXISTS seasonal_design(
+ id integer PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT true,start_date date NOT NULL,end_date date NOT NULL CHECK(end_date>=start_date),title text NOT NULL,subtitle text NOT NULL DEFAULT '',motion boolean NOT NULL DEFAULT true,hero_key text,portrait_key text,square_key text,updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO seasonal_design(id,start_date,end_date,title,subtitle) VALUES(1,'2026-12-10','2026-12-31','Regala belleza esta Navidad','Sorprende a quienes quieres con detalles especiales. Descubre tus favoritos y consulta directamente con Andrea.') ON CONFLICT DO NOTHING;
+DO $season_audit$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='andrea_audit_change' AND tgrelid='seasonal_design'::regclass) THEN
+  CREATE TRIGGER andrea_audit_change AFTER INSERT OR UPDATE OR DELETE ON seasonal_design FOR EACH ROW EXECUTE FUNCTION andrea_audit_change();
+ END IF;
+END $season_audit$;
