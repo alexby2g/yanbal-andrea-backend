@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS settings (
  instagram_url text NOT NULL DEFAULT ''
 );
 INSERT INTO settings (id) VALUES (1) ON CONFLICT DO NOTHING;
+-- Public social profile links, independent of account credentials.
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS facebook_url text NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS tiktok_url text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS posts (
  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
  kind text NOT NULL CHECK(kind IN ('product','promotion','news')),
