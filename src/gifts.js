@@ -1,7 +1,7 @@
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 export const giftSettingsSelect="SELECT enabled,show_home,title,intro,updated_at FROM gift_settings WHERE id=1";
-export const giftCollectionsSelect="SELECT c.*,c.id::text AS id,c.start_date::text AS start_date,c.end_date::text AS end_date, (SELECT jsonb_agg(i.post_id::text ORDER BY i.position) FROM gift_collection_items i WHERE i.collection_id=c.id) AS product_ids FROM visible_gift_collections c ORDER BY featured DESC,sort_order,id LIMIT 100";
+export const giftCollectionsSelect="SELECT c.id::text AS id,c.title,c.description,c.occasion,c.featured,c.sort_order,c.cover_key, (SELECT jsonb_agg(i.post_id::text ORDER BY i.position) FROM gift_collection_items i WHERE i.collection_id=c.id) AS product_ids FROM visible_gift_collections c ORDER BY c.featured DESC,c.sort_order,c.id LIMIT 100";
 export function giftSettingsView(r){const {updated_at,...data}=r;return {...data,revision:new Date(updated_at).toISOString()};}
 export function giftCollectionView(r,imageUrl,secure=false){
  const data={id:String(r.id),title:r.title,description:r.description,occasion:r.occasion,featured:r.featured,cover:imageUrl(r.cover_key),product_ids:r.product_ids||[]};
