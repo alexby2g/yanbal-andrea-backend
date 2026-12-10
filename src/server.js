@@ -111,6 +111,21 @@ app.delete('/api/admin/posts/:id',auth,wrap(async(req,res)=>{
 }));
 app.put('/api/admin/settings',auth,wrap(async(req,res)=>{const b=req.body;const phone=str(b.whatsapp,20).replace(/\D/g,'');if(phone&&!/^\d{8,15}$/.test(phone))throw error(400,'WhatsApp inválido; incluye código de país.');const row=(await pool.query('UPDATE settings SET business_name=$1,whatsapp=$2,catalog_url=$3,intro=$4,instagram_url=$5 WHERE id=1 RETURNING *',[str(b.business_name,100,true),phone,url(b.catalog_url),str(b.intro,200,true),url(b.instagram_url)])).rows[0];res.json(row);}));
 
+// Social profile management: public links only, never credentials or access tokens.
+const socialDomains={facebook_url:['facebook.com','fb.com','fb.me'],instagram_url:['instagram.com'],tiktok_url:['tiktok.com']};
+function socialProfileUrl(value,key){
+ const clean=url(value);if(!clean)return '';
+ const u=new URL(clean);if(u.username||u.password||u.port||!socialDomains[key].some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))throw error(400,'Enlace de red social inválido.');
+ return u.href;
+}
+app.put('/api/admin/social',auth,wrap(async(req,res)=>{
+ const b=req.body||{};
+ if(Object.keys(socialDomains).some(k=>typeof b[k]!=='string'))throw error(400,'Envía los tres enlaces; deja vacío el que no uses.');
+ const values=Object.keys(socialDomains).map(k=>socialProfileUrl(b[k],k));
+ const row=(await pool.query('UPDATE settings SET facebook_url=$1,instagram_url=$2,tiktok_url=$3 WHERE id=1 RETURNING *',values)).rows[0];
+ res.set('Cache-Control','no-store').json(row);
+}));
+ 
 const bannerUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:12,fieldSize:5000,parts:14}}).single('image');
 function publicBanner(row){
  const {image_key,bundled,asset_slot,...data}=row;
