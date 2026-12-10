@@ -29,3 +29,6 @@ CREATE TABLE IF NOT EXISTS posts (
  CHECK(old_price IS NULL OR (price IS NOT NULL AND old_price >= price))
 );
 CREATE INDEX IF NOT EXISTS posts_public_idx ON posts (published,kind,featured,created_at DESC);
+
+-- Galerías: conserva la foto anterior como portada, sin copiar objetos R2.
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS image_keys text[] NOT NULL DEFAULT ARRAY[]::text[];
