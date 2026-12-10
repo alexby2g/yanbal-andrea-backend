@@ -32,3 +32,32 @@ CREATE INDEX IF NOT EXISTS posts_public_idx ON posts (published,kind,featured,cr
 
 -- Galerías: conserva la foto anterior como portada, sin copiar objetos R2.
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS image_keys text[] NOT NULL DEFAULT ARRAY[]::text[];
+
+-- Portada dinámica. La imagen inicial solo se crea en la primera migración.
+DO $migration$
+BEGIN
+ PERFORM pg_advisory_xact_lock(710241);
+ IF to_regclass('public.banners') IS NULL THEN
+  CREATE TABLE banners (
+   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+   alt_text text NOT NULL CHECK(length(alt_text) BETWEEN 1 AND 150),
+   title text NOT NULL DEFAULT '',
+   subtitle text NOT NULL DEFAULT '',
+   button_text text NOT NULL DEFAULT '',
+   placement text NOT NULL DEFAULT 'both' CHECK(placement IN ('home','catalog','both')),
+   target text NOT NULL DEFAULT 'none' CHECK(target IN ('none','catalog','promotions','memories','whatsapp','product','external')),
+   target_value text NOT NULL DEFAULT '',
+   image_key text,
+   bundled boolean NOT NULL DEFAULT false,
+   active boolean NOT NULL DEFAULT true,
+   sort_order integer NOT NULL DEFAULT 0,
+   created_at timestamptz NOT NULL DEFAULT now(),
+   updated_at timestamptz NOT NULL DEFAULT now(),
+   CHECK(image_key IS NOT NULL OR bundled)
+  );
+  CREATE INDEX banners_public_idx ON banners(active,placement,sort_order,id);
+  INSERT INTO banners(alt_text,placement,target,bundled,active,sort_order)
+    VALUES('Colección de perfumes Yanbal: OHM Black, 43°N y Ccori','both','catalog',true,true,0);
+ END IF;
+END
+$migration$;

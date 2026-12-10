@@ -69,7 +69,7 @@ function bool(v){return v===true||v==='true';}
 function postData(b){const kind=str(b.kind,20,true);if(!['product','promotion','news'].includes(kind))throw error(400,'Tipo inválido.');const price=money(b.price),old=money(b.old_price);if(old!==null&&(price===null||Number(old)<Number(price)))throw error(400,'El precio anterior debe ser mayor o igual al actual.');return [kind,str(b.title,150,true),str(b.description,10000),str(b.category,80)||'Otros',price,old,bool(b.published),bool(b.featured)];}
 function url(v){const s=str(v,1000);if(!s)return '';let u;try{u=new URL(s);}catch{throw error(400,'Enlace inválido.');}if(u.protocol!=='https:')throw error(400,'Utiliza enlaces HTTPS.');return u.href;}
 function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID inválido.');return req.params.id;}
-app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES});}));
+app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
 app.get('/api/posts',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM posts WHERE published=true ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost))));
 app.post('/api/auth/login',rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Demasiados intentos. Intenta más tarde.'}}),wrap(async(req,res)=>{const email=str(req.body.email,254,true).toLowerCase(),password=str(req.body.password,256,true);const user=(await pool.query('SELECT * FROM admins WHERE email=$1',[email])).rows[0];const valid=verify(password,user?.password_hash||dummyHash);if(!user||!valid)throw error(401,'Correo o contraseña incorrectos.');res.json({token:jwt.sign({sub:String(user.id)},env.JWT_SECRET,{algorithm:'HS256',expiresIn:'4h',issuer:'andrea-api',audience:'andrea-admin'})});}));
@@ -100,6 +100,70 @@ app.delete('/api/admin/posts/:id',auth,wrap(async(req,res)=>{
  await cleanupKeys(galleryKeys(row));res.status(204).end();
 }));
 app.put('/api/admin/settings',auth,wrap(async(req,res)=>{const b=req.body;const phone=str(b.whatsapp,20).replace(/\D/g,'');if(phone&&!/^\d{8,15}$/.test(phone))throw error(400,'WhatsApp inválido; incluye código de país.');const row=(await pool.query('UPDATE settings SET business_name=$1,whatsapp=$2,catalog_url=$3,intro=$4,instagram_url=$5 WHERE id=1 RETURNING *',[str(b.business_name,100,true),phone,url(b.catalog_url),str(b.intro,200,true),url(b.instagram_url)])).rows[0];res.json(row);}));
+
+const bannerUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:12,fieldSize:5000,parts:14}}).single('image');
+function publicBanner(row){
+ const {image_key,bundled,...data}=row;
+ return {...data,image_url:bundled?'/brand/perfumes.webp':imageUrl(image_key)};
+}
+async function bannerData(b){
+ const placement=str(b.placement,15,true),target=str(b.target,20,true);
+ if(!['home','catalog','both'].includes(placement))throw error(400,'Ubicación inválida.');
+ if(!['none','catalog','promotions','memories','whatsapp','product','external'].includes(target))throw error(400,'Destino inválido.');
+ let value='';
+ if(target==='external')value=url(str(b.target_value,1000,true));
+ if(target==='product'){
+  value=str(b.target_value,18,true);
+  if(!/^\d{1,18}$/.test(value))throw error(400,'Selecciona una publicación.');
+  if(!(await pool.query("SELECT 1 FROM posts WHERE id=$1 AND kind IN ('product','promotion') AND published=true",[value])).rowCount)throw error(400,'Selecciona un producto o promoción publicados.');
+ }
+ return [str(b.alt_text,150,true),str(b.title,100),str(b.subtitle,240),str(b.button_text,45),placement,target,value,bool(b.active)];
+}
+app.get('/api/banners',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM banners WHERE active=true ORDER BY sort_order,id LIMIT 40')).rows.map(publicBanner))));
+app.get('/api/admin/banners',auth,wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM banners ORDER BY sort_order,id')).rows.map(publicBanner))));
+app.post('/api/admin/banners',auth,bannerUpload,wrap(async(req,res)=>{
+ const values=await bannerData(req.body);
+ if(!req.file)throw error(400,'Selecciona una fotografía.');
+ const key=await saveImage(req.file);let row,client;
+ try{
+  client=await pool.connect();await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');
+  if(Number((await client.query('SELECT count(*) AS n FROM banners')).rows[0].n)>=30)throw error(400,'Máximo 30 imágenes de portada. Elimina alguna antes de añadir más.');
+  row=(await client.query('INSERT INTO banners(alt_text,title,subtitle,button_text,placement,target,target_value,active,image_key,sort_order) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT COALESCE(max(sort_order),-1)+1 FROM banners)) RETURNING *',[...values,key])).rows[0];
+  await client.query('COMMIT');
+ }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await removeImage(key);throw e;}finally{client?.release();}
+ res.status(201).json(publicBanner(row));
+}));
+app.put('/api/admin/banners/order',auth,wrap(async(req,res)=>{
+ const ids=req.body.ids;
+ if(!Array.isArray(ids)||ids.length>30||ids.some(x=>typeof x!=='string'||!/^\d{1,18}$/.test(x))||new Set(ids).size!==ids.length)throw error(400,'Orden inválido.');
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');
+  const current=(await client.query('SELECT id FROM banners ORDER BY id FOR UPDATE')).rows.map(x=>String(x.id));
+  if(current.length!==ids.length||current.some(x=>!ids.includes(x)))throw error(409,'La lista cambió. Actualízala antes de ordenar.');
+  await client.query('UPDATE banners b SET sort_order=u.n-1 FROM unnest($1::bigint[]) WITH ORDINALITY AS u(id,n) WHERE b.id=u.id',[ids]);
+  const rows=(await client.query('SELECT * FROM banners ORDER BY sort_order,id')).rows;
+  await client.query('COMMIT');res.json(rows.map(publicBanner));
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+}));
+app.put('/api/admin/banners/:id',auth,bannerUpload,wrap(async(req,res)=>{
+ const bannerId=id(req),values=await bannerData(req.body),key=await saveImage(req.file);let previous,row,client;
+ try{
+  client=await pool.connect();await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');
+  previous=(await client.query('SELECT * FROM banners WHERE id=$1 FOR UPDATE',[bannerId])).rows[0];
+  if(!previous)throw error(404,'Imagen de portada no encontrada.');
+  if(req.body.revision&&req.body.revision!==new Date(previous.updated_at).toISOString())throw error(409,'La imagen cambió. Actualiza la lista y vuelve a editar.');
+  row=(await client.query('UPDATE banners SET alt_text=$1,title=$2,subtitle=$3,button_text=$4,placement=$5,target=$6,target_value=$7,active=$8,image_key=$9,bundled=$10,updated_at=now() WHERE id=$11 RETURNING *',[...values,key||previous.image_key,key?false:previous.bundled,bannerId])).rows[0];
+  await client.query('COMMIT');
+ }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await removeImage(key);throw e;}finally{client?.release();}
+ if(key&&previous.image_key!==key)await removeImage(previous.image_key);
+ res.json(publicBanner(row));
+}));
+app.delete('/api/admin/banners/:id',auth,wrap(async(req,res)=>{
+ const client=await pool.connect();let row;
+ try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');row=(await client.query('DELETE FROM banners WHERE id=$1 RETURNING image_key',[id(req)])).rows[0];if(!row)throw error(404,'Imagen de portada no encontrada.');await client.query('COMMIT');}catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+ await removeImage(row.image_key);res.status(204).end();
+}));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: máximo 8 imágenes, cada una de hasta 5 MB.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
 await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
