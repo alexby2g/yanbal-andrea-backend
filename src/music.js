@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import {randomUUID} from 'node:crypto';
 import {PutObjectCommand} from '@aws-sdk/client-s3';
 
-function isMp3(buf){
+export function isMp3(buf){
  if(!Buffer.isBuffer(buf)||buf.length<100)return false;
  let pos=0;
  if(buf.toString('ascii',0,3)==='ID3'){
@@ -16,17 +16,18 @@ function isMp3(buf){
  }
  return false;
 }
-export const musicSelect="SELECT m.*, (m.enabled AND m.audio_key IS NOT NULL AND (NOT m.seasonal_only OR EXISTS (SELECT 1 FROM seasonal_design s WHERE s.id=1 AND s.enabled AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN s.start_date AND s.end_date))) AS active FROM ambient_music m WHERE m.id=1";
+const globalMusicSelect="SELECT m.*, (m.enabled AND m.audio_key IS NOT NULL AND (NOT m.seasonal_only OR EXISTS (SELECT 1 FROM effective_season WHERE music_mode='inherit'))) AS active FROM ambient_music m WHERE m.id=1";
+export const musicSelect="SELECT m.id,CASE WHEN e.music_mode='custom' THEN true WHEN e.music_mode='off' THEN false ELSE m.enabled END AS enabled,m.seasonal_only,CASE WHEN e.music_mode='custom' THEN e.music_title ELSE m.title END AS title,CASE WHEN e.music_mode='custom' THEN e.music_key ELSE m.audio_key END AS audio_key,CASE WHEN e.music_mode='custom' THEN e.music_volume ELSE m.volume END AS volume,CASE WHEN e.music_mode='custom' THEN e.music_loop ELSE m.loop END AS loop,m.updated_at,CASE WHEN e.music_mode='custom' THEN e.music_key IS NOT NULL WHEN e.music_mode='off' THEN false ELSE m.enabled AND m.audio_key IS NOT NULL AND (NOT m.seasonal_only OR e.id IS NOT NULL) END AS active FROM ambient_music m LEFT JOIN effective_season e ON true WHERE m.id=1";
 export function musicView(r,imageUrl,secure=false){return ({enabled:r.enabled,active:r.active,seasonal_only:r.seasonal_only,title:r.title,volume:r.volume,loop:r.loop,audio_url:(secure||r.active)?imageUrl(r.audio_key):null,revision:new Date(r.updated_at).toISOString()});}
 
 export function registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload}){
  const select=musicSelect;
  const view=(r,secure=false)=>musicView(r,imageUrl,secure);
- const read=async()=> (await pool.query(select)).rows[0];
+ const read=async(secure=false)=> (await pool.query(secure?globalMusicSelect:select)).rows[0];
  const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:8*1024*1024,files:1,fields:1,fieldSize:2000,parts:3}}).single('audio');
  const parse=(req,res,next)=>upload(req,res,e=>e?next(error(400,'Selecciona un MP3 de hasta 8 MB.')):next());
  app.get('/api/music',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json(view(await read()));}));
- app.get('/api/admin/music',auth,wrap(async(req,res)=>res.json(view(await read(),true))));
+ app.get('/api/admin/music',auth,wrap(async(req,res)=>res.json(view(await read(true),true))));
  app.put('/api/admin/music',auth,rateLimit({windowMs:60000,limit:8}),oneUpload,parse,wrap(async(req,res)=>{
   let b;try{b=JSON.parse(req.body.data);}catch{throw error(400,'Configuración inválida.');}
   if(!b||typeof b.enabled!=='boolean'||typeof b.seasonal_only!=='boolean'||typeof b.loop!=='boolean'||!Number.isInteger(b.volume)||b.volume<0||b.volume>50||!['keep','remove','replace'].includes(b.action))throw error(400,'Configuración de música inválida.');
@@ -50,6 +51,6 @@ export function registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,remo
    await client.query('UPDATE ambient_music SET enabled=$1,seasonal_only=$2,title=$3,audio_key=$4,volume=$5,loop=$6,updated_at=now() WHERE id=1',[b.enabled,b.seasonal_only,title,audio,b.volume,b.loop]);
    await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('ambient_music','update','1','Configuración musical')");await client.query('COMMIT');committed=true;
   }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});if(key&&!committed)await removeImage(key);throw e;}finally{client?.release();}
-  res.json(view(await read(),true));
+  res.json(view(await read(true),true));
  }));
 }

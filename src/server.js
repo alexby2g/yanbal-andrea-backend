@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { registerMusic, musicSelect, musicView } from './music.js';
+import {registerSeasons,seasonSelect,seasonView as renderSeason} from './seasons.js';
 import { registerTestimonials } from './testimonials.js';
 import express from 'express';
 import cors from 'cors';
@@ -378,7 +379,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -398,8 +399,8 @@ app.put('/api/admin/reels/:id',auth,wrap(async(req,res)=>{
 }));
 
 const seasonUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:4,fields:2,fieldSize:4000,parts:7}}).fields([{name:'hero',maxCount:1},{name:'portrait',maxCount:1},{name:'square',maxCount:1},{name:'background',maxCount:1}]);
-const seasonSelect="SELECT *,start_date::text AS start_date,end_date::text AS end_date,enabled AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN start_date AND end_date AS active FROM seasonal_design WHERE id=1";
-function seasonView(r){return {enabled:r.enabled,active:r.active,start_date:r.start_date,end_date:r.end_date,title:r.title,subtitle:r.subtitle,motion:r.motion,revision:new Date(r.updated_at).toISOString(),hero:imageUrl(r.hero_key),portrait:imageUrl(r.portrait_key),square:imageUrl(r.square_key),background:imageUrl(r.background_key),decor_enabled:r.decor_enabled,decor_level:r.decor_level,decor_candy:r.decor_candy,decor_garland:r.decor_garland,decor_lights:r.decor_lights,decor_background:r.decor_background};}
+const legacySeasonSelect="SELECT p.*,p.start_date::text AS start_date,p.end_date::text AS end_date,EXISTS(SELECT 1 FROM effective_season e WHERE e.id=1) AS active FROM all_seasonal_profiles p WHERE id=1";
+const seasonView=r=>renderSeason(r,imageUrl);
 app.get('/api/season',wrap(async(req,res)=>{res.set('Cache-Control','no-store').json(seasonView((await pool.query(seasonSelect)).rows[0]));}));
 app.put('/api/admin/season',auth,oneUpload,seasonUpload,wrap(async(req,res)=>{
  let b;try{b=JSON.parse(req.body.data);}catch{throw error(400,'Configuración inválida.');}
@@ -417,7 +418,7 @@ app.put('/api/admin/season',auth,oneUpload,seasonUpload,wrap(async(req,res)=>{
   await client.query('COMMIT');
  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});for(const k of Object.values(keys))await removeImage(k);throw e;}finally{client?.release();}
  // Keep previous artwork objects for rollback/manual recovery; no deletion on seasonal changes.
- res.json(seasonView((await pool.query(seasonSelect)).rows[0]));
+ res.json(seasonView((await pool.query(legacySeasonSelect)).rows[0]));
 }));
 
 const teamSelect="SELECT enabled,title,subtitle,benefits,faq,contact_message,updated_at FROM team_page WHERE id=1";
@@ -458,6 +459,7 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
  });
 }));
 
+registerSeasons({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,r2,env,oneUpload});
 registerTestimonials({app,pool,auth,wrap,error,str,imageType});
 registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload});
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
