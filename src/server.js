@@ -25,7 +25,10 @@ const error=(status,message)=>Object.assign(new Error(message),{status});
 function hash(password,salt=randomBytes(16).toString('hex')){return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;}
 function verify(password,stored){const [salt,value]=stored.split(':');const actual=Buffer.from(hash(password,salt).split(':')[1],'hex');const expected=Buffer.from(value,'hex');return actual.length===expected.length&&timingSafeEqual(actual,expected);}
 const dummyHash=hash(randomBytes(32).toString('hex'));
-function auth(req,res,next){try{const token=(req.headers.authorization||'').match(/^Bearer (.+)$/)?.[1];if(!token)throw Error();req.admin=jwt.verify(token,env.JWT_SECRET,{algorithms:['HS256'],issuer:'andrea-api',audience:'andrea-admin'});next();}catch{res.status(401).json({error:'Inicia sesión nuevamente.'});}}
+function auth(req,res,next){
+ let claims;try{const token=(req.headers.authorization||'').match(/^Bearer (.+)$/)?.[1];if(!token)throw Error();claims=jwt.verify(token,env.JWT_SECRET,{algorithms:['HS256'],issuer:'andrea-api',audience:'andrea-admin'});if(!/^[1-9]\d{0,9}$/.test(claims.sub||'')||!Number.isInteger(claims.ver??0))throw Error();}catch{return res.status(401).json({error:'Inicia sesión nuevamente.'});}
+ pool.query('SELECT id,session_version FROM admins WHERE id=$1',[claims.sub]).then(({rows})=>{if(!rows[0]||rows[0].session_version!==(claims.ver??0))return res.status(401).json({error:'Inicia sesión nuevamente.'});req.admin=claims;res.set('Cache-Control','no-store');next();}).catch(next);
+}
 const MAX_IMAGES=8;
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:MAX_IMAGES,fields:16,fieldSize:12000,parts:25}}).fields([{name:'image',maxCount:1},{name:'images',maxCount:MAX_IMAGES}]);
 function imageType(b){if(b.length>8&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return ['png','image/png'];if(b.length>3&&b[0]===255&&b[1]===216&&b[2]===255)return ['jpg','image/jpeg'];if(b.length>12&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP')return ['webp','image/webp'];throw error(400,'Solo imágenes JPG, PNG y WebP válidas.');}
@@ -33,7 +36,7 @@ async function saveImage(file){if(!file)return null;if(!r2)throw error(503,'Conf
 async function removeImage(key){if(key&&r2){try{await r2.send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:key}));}catch(e){console.error('No se pudo limpiar objeto R2',key,e.name);}}}
 function galleryKeys(row){return row?.image_keys?.length?[...row.image_keys]:row?.image_key?[row.image_key]:[];}
 function imageUrl(key){return key&&env.R2_PUBLIC_URL?env.R2_PUBLIC_URL.replace(/\/$/,'')+'/'+key:null;}
-function publicPost(row){const {image_key,image_keys,price,old_price,video_key,campaign_id,visible_from,visible_until,effective_visible,campaign_name,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls,video_url:imageUrl(video_key)};}
+function publicPost(row){const {image_key,image_keys,price,old_price,video_key,campaign_id,visible_from,visible_until,effective_visible,campaign_name,deleted_at,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls,video_url:imageUrl(video_key)};}
 function galleryPlan(req,previous){
  const old=galleryKeys(previous), legacy=req.files?.image||[], files=req.files?.images||[];
  if(legacy.length&&files.length)throw error(400,'Usa un solo formato de carga.');
@@ -72,8 +75,8 @@ function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID invál
 app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
 app.get('/api/posts',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query('SELECT * FROM visible_posts ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost));}));
-app.post('/api/auth/login',rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Demasiados intentos. Intenta más tarde.'}}),wrap(async(req,res)=>{const email=str(req.body.email,254,true).toLowerCase(),password=str(req.body.password,256,true);const user=(await pool.query('SELECT * FROM admins WHERE email=$1',[email])).rows[0];const valid=verify(password,user?.password_hash||dummyHash);if(!user||!valid)throw error(401,'Correo o contraseña incorrectos.');res.json({token:jwt.sign({sub:String(user.id)},env.JWT_SECRET,{algorithm:'HS256',expiresIn:'4h',issuer:'andrea-api',audience:'andrea-admin'})});}));
-app.get('/api/admin/posts',auth,wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query("SELECT p.*,p.visible_from::text AS visible_from,p.visible_until::text AS visible_until,c.name AS campaign_name,(v.id IS NOT NULL) AS effective_visible FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id LEFT JOIN visible_posts v ON v.id=p.id ORDER BY p.updated_at DESC LIMIT 1000")).rows.map(p=>({...publicPost(p),campaign_id:p.campaign_id,visible_from:p.visible_from,visible_until:p.visible_until,campaign_name:p.campaign_name,effective_visible:p.effective_visible})));}));
+app.post('/api/auth/login',rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Demasiados intentos. Intenta más tarde.'}}),wrap(async(req,res)=>{const email=str(req.body.email,254,true).toLowerCase(),password=str(req.body.password,256,true);const user=(await pool.query('SELECT * FROM admins WHERE email=$1',[email])).rows[0];const valid=verify(password,user?.password_hash||dummyHash);if(!user||!valid)throw error(401,'Correo o contraseña incorrectos.');await pool.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('account','login',$1,'Inicio de sesión')",[String(user.id)]);res.set('Cache-Control','no-store').json({token:jwt.sign({sub:String(user.id),ver:user.session_version},env.JWT_SECRET,{algorithm:'HS256',expiresIn:'4h',issuer:'andrea-api',audience:'andrea-admin'})});}));
+app.get('/api/admin/posts',auth,wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query("SELECT p.*,p.visible_from::text AS visible_from,p.visible_until::text AS visible_until,c.name AS campaign_name,(v.id IS NOT NULL) AS effective_visible FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id LEFT JOIN visible_posts v ON v.id=p.id WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC LIMIT 1000")).rows.map(p=>({...publicPost(p),campaign_id:p.campaign_id,visible_from:p.visible_from,visible_until:p.visible_until,campaign_name:p.campaign_name,effective_visible:p.effective_visible})));}));
 app.post('/api/admin/posts',auth,upload,wrap(async(req,res)=>{
  const p=postData(req.body),created=[];let row;
  try{
@@ -87,7 +90,7 @@ app.put('/api/admin/posts/:id',auth,upload,wrap(async(req,res)=>{
  const postId=id(req),p=postData(req.body),created=[];let previous,row,client,keys,video;
  try{
   client=await pool.connect();await client.query('BEGIN');
-  previous=(await client.query('SELECT * FROM posts WHERE id=$1 FOR UPDATE',[postId])).rows[0];
+  previous=(await client.query('SELECT * FROM posts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[postId])).rows[0];
   if(!previous)throw error(404,'Publicación no encontrada.');
   keys=await saveGallery(galleryPlan(req,previous),created);
   video=await planVideo(req,previous,created,client);
@@ -97,9 +100,9 @@ app.put('/api/admin/posts/:id',auth,upload,wrap(async(req,res)=>{
  await cleanupKeys(galleryKeys(previous).filter(key=>!keys.includes(key)));if(previous.video_key!==video)await removeImage(previous.video_key);res.json(publicPost(row));
 }));
 app.delete('/api/admin/posts/:id',auth,wrap(async(req,res)=>{
- const row=(await pool.query('DELETE FROM posts WHERE id=$1 RETURNING image_key,image_keys,video_key',[id(req)])).rows[0];
+ const row=(await pool.query('UPDATE posts SET deleted_at=now(),updated_at=now() WHERE id=$1 AND deleted_at IS NULL RETURNING id',[id(req)])).rows[0];
  if(!row)throw error(404,'Publicación no encontrada.');
- await cleanupKeys(galleryKeys(row));await removeImage(row.video_key);res.status(204).end();
+ res.status(204).end();
 }));
 app.put('/api/admin/settings',auth,wrap(async(req,res)=>{const b=req.body;const phone=str(b.whatsapp,20).replace(/\D/g,'');if(phone&&!/^\d{8,15}$/.test(phone))throw error(400,'WhatsApp inválido; incluye código de país.');const row=(await pool.query('UPDATE settings SET business_name=$1,whatsapp=$2,catalog_url=$3,intro=$4,instagram_url=$5 WHERE id=1 RETURNING *',[str(b.business_name,100,true),phone,url(b.catalog_url),str(b.intro,200,true),url(b.instagram_url)])).rows[0];res.json(row);}));
 
@@ -118,7 +121,7 @@ async function bannerData(b){
  if(target==='product'){
   value=str(b.target_value,18,true);
   if(!/^\d{1,18}$/.test(value))throw error(400,'Selecciona una publicación.');
-  if(!(await pool.query("SELECT 1 FROM posts WHERE id=$1 AND kind IN ('product','promotion') AND published=true",[value])).rowCount)throw error(400,'Selecciona un producto o promoción publicados.');
+  if(!(await pool.query("SELECT 1 FROM posts WHERE id=$1 AND kind IN ('product','promotion') AND published=true AND deleted_at IS NULL",[value])).rowCount)throw error(400,'Selecciona un producto o promoción publicados.');
  }
  return [str(b.alt_text,150,true),str(b.title,100),str(b.subtitle,240),str(b.button_text,45),placement,target,value,bool(b.active)];
 }
@@ -313,7 +316,7 @@ function campaignData(b){
  if(!/^C(0[1-9]|1[0-3])$/.test(code)||!Number.isInteger(year)||year<2000||year>2100||end<start||typeof b.archived!=='boolean')throw error(400,'Revisa código, año, fechas y estado de la campaña.');
  return [code,year,name,start,end,b.archived];
 }
-const campaignProjection="c.id,c.code,c.year,c.name,c.start_date::text AS start_date,c.end_date::text AS end_date,c.archived,c.updated_at,CASE WHEN c.archived THEN 'archived' WHEN c.start_date>(now() AT TIME ZONE 'America/La_Paz')::date THEN 'scheduled' WHEN c.end_date<(now() AT TIME ZONE 'America/La_Paz')::date THEN 'expired' ELSE 'active' END AS status,(SELECT count(*)::int FROM posts p WHERE p.campaign_id=c.id) AS total_posts,(SELECT count(*)::int FROM visible_posts p WHERE p.campaign_id=c.id) AS visible_posts";
+const campaignProjection="c.id,c.code,c.year,c.name,c.start_date::text AS start_date,c.end_date::text AS end_date,c.archived,c.updated_at,CASE WHEN c.archived THEN 'archived' WHEN c.start_date>(now() AT TIME ZONE 'America/La_Paz')::date THEN 'scheduled' WHEN c.end_date<(now() AT TIME ZONE 'America/La_Paz')::date THEN 'expired' ELSE 'active' END AS status,(SELECT count(*)::int FROM posts p WHERE p.campaign_id=c.id AND p.deleted_at IS NULL) AS total_posts,(SELECT count(*)::int FROM visible_posts p WHERE p.campaign_id=c.id) AS visible_posts";
 app.get('/api/admin/campaigns',auth,wrap(async(req,res)=>{
  res.set('Cache-Control','no-store');const rows=(await pool.query('SELECT '+campaignProjection+" FROM campaigns c ORDER BY c.start_date DESC,c.id DESC")).rows;
  res.json(rows);
@@ -331,7 +334,7 @@ app.put('/api/admin/campaigns/assignments',auth,wrap(async(req,res)=>{
  const client=await pool.connect();try{
   await client.query('BEGIN');
   if(campaign&&! (await client.query('SELECT id FROM campaigns WHERE id=$1 FOR SHARE',[campaign])).rowCount)throw error(404,'Campaña no encontrada.');
-  const existing=await client.query('SELECT id FROM posts WHERE id=ANY($1::bigint[]) FOR UPDATE',[ids]);if(existing.rowCount!==ids.length)throw error(409,'La selección cambió. Actualiza las publicaciones.');
+  const existing=await client.query('SELECT id FROM posts WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL FOR UPDATE',[ids]);if(existing.rowCount!==ids.length)throw error(409,'La selección cambió. Actualiza las publicaciones.');
   await client.query("UPDATE posts SET campaign_id=$2,visible_from=$3,visible_until=$4,published=CASE WHEN $5='enable' THEN true WHEN $5='disable' THEN false ELSE published END,updated_at=now() WHERE id=ANY($1::bigint[])",[ids,campaign,start,end,action]);
   await client.query('COMMIT');res.json({updated:ids.length});
  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
@@ -339,6 +342,49 @@ app.put('/api/admin/campaigns/assignments',auth,wrap(async(req,res)=>{
 app.put('/api/admin/campaigns/:id',auth,wrap(async(req,res)=>{
  const b=req.body||{},values=campaignData(b),revision=str(b.revision,60,true);if(!Number.isFinite(Date.parse(revision)))throw error(400,'Revisión inválida.');
  try{const row=(await pool.query('UPDATE campaigns SET code=$1,year=$2,name=$3,start_date=$4,end_date=$5,archived=$6,updated_at=now() WHERE id=$7 AND date_trunc(\'milliseconds\',updated_at)=$8::timestamptz RETURNING id',[...values,id(req),revision])).rows[0];if(!row)throw error(409,'La campaña cambió. Recarga el módulo antes de guardar.');res.json(row);}catch(e){if(e.code==='23505')throw error(409,'Ya existe esa campaña para el año indicado.');if(e.code==='22007')throw error(400,'Revisión inválida.');throw e;}
+}));
+
+// Recoverable publication trash. Restoration returns a draft to avoid accidental republishing.
+app.get('/api/admin/trash',auth,wrap(async(req,res)=>{
+ const rows=(await pool.query('SELECT * FROM posts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC LIMIT 1000')).rows;
+ res.json(rows.map(p=>({...publicPost(p),deleted_at:p.deleted_at})));
+}));
+app.post('/api/admin/trash/:id/restore',auth,wrap(async(req,res)=>{
+ const row=(await pool.query('UPDATE posts SET deleted_at=NULL,published=false,updated_at=now() WHERE id=$1 AND deleted_at IS NOT NULL RETURNING id',[id(req)])).rows[0];
+ if(!row)throw error(404,'La publicación ya no está en la papelera.');res.json(row);
+}));
+app.put('/api/admin/security/password',auth,rateLimit({windowMs:15*60*1000,limit:5,standardHeaders:true,legacyHeaders:false}),wrap(async(req,res)=>{
+ const current=req.body?.current_password,next=req.body?.new_password;if(typeof current!=='string'||!current.length||current.length>256)throw error(400,'Indica la contraseña actual.');
+ if(typeof next!=='string'||next.length<12||next.length>128||next.trim()!==next||next===current)throw error(400,'Utiliza una contraseña diferente de 12 a 128 caracteres, sin espacios al principio o al final.');
+ const client=await pool.connect();try{
+  await client.query('BEGIN');
+  const user=(await client.query('SELECT id,password_hash,session_version FROM admins WHERE id=$1 FOR UPDATE',[req.admin.sub])).rows[0];
+  if(!user||user.session_version!==(req.admin.ver??0))throw error(401,'Inicia sesión nuevamente.');
+  if(!verify(current,user.password_hash))throw error(400,'La contraseña actual no es correcta.');
+  await client.query('UPDATE admins SET password_hash=$1,session_version=session_version+1 WHERE id=$2',[hash(next),user.id]);
+  await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('account','password_change',$1,'Contraseña actualizada; sesiones revocadas')",[String(user.id)]);
+  await client.query('COMMIT');res.json({ok:true});
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+}));
+app.get('/api/admin/audit',auth,wrap(async(req,res)=>{
+ const days=Number(req.query.days??30);if(![7,30,90].includes(days))throw error(400,'Periodo inválido.');
+ const rows=(await pool.query("SELECT id,resource,action,record_id,label,created_at FROM admin_audit WHERE created_at>=now()-($1::int*interval '1 day') ORDER BY id DESC LIMIT 500",[days])).rows;
+ res.json(rows);
+}));
+app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(req,res)=>{
+ const client=await pool.connect();try{
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
+  // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit']){
+   const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
+   snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
+  }
+  snapshot.media=(await client.query('SELECT DISTINCT key FROM ('+mediaUnion+') m WHERE key IS NOT NULL ORDER BY key')).rows.map(r=>({key:r.key,url:imageUrl(r.key)}));
+  await client.query('COMMIT');
+  await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('backup','export',$1,'Exportación de contenido y referencias multimedia')",[req.admin.sub]);
+  res.set('Cache-Control','no-store').json(snapshot);
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
 }));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});

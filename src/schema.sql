@@ -119,9 +119,44 @@ ALTER TABLE posts ADD COLUMN IF NOT EXISTS campaign_id bigint REFERENCES campaig
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS visible_from date;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS visible_until date;
 CREATE INDEX IF NOT EXISTS posts_campaign_idx ON posts(campaign_id);
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 CREATE OR REPLACE VIEW visible_posts AS
  SELECT p.* FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id
- WHERE p.published
+ WHERE p.published AND p.deleted_at IS NULL
  AND (p.visible_from IS NULL OR p.visible_from<=(now() AT TIME ZONE 'America/La_Paz')::date)
  AND (p.visible_until IS NULL OR p.visible_until>=(now() AT TIME ZONE 'America/La_Paz')::date)
  AND (p.campaign_id IS NULL OR (NOT c.archived AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN c.start_date AND c.end_date));
+
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS posts_trash_idx ON posts(deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS admin_audit(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, resource text NOT NULL,action text NOT NULL,record_id text NOT NULL DEFAULT '',label text NOT NULL DEFAULT '',created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit(created_at DESC);
+CREATE OR REPLACE FUNCTION andrea_audit_change() RETURNS trigger LANGUAGE plpgsql AS $audit$
+DECLARE before_row jsonb; after_row jsonb; item jsonb; operation text; description text;
+BEGIN
+ IF TG_OP<>'INSERT' THEN before_row=to_jsonb(OLD); END IF;
+ IF TG_OP<>'DELETE' THEN after_row=to_jsonb(NEW); END IF;
+ item=COALESCE(after_row,before_row);operation=lower(TG_OP);
+ IF TG_TABLE_NAME='posts' AND TG_OP='UPDATE' THEN
+  IF before_row->>'deleted_at' IS NULL AND after_row->>'deleted_at' IS NOT NULL THEN operation='trash';
+  ELSIF before_row->>'deleted_at' IS NOT NULL AND after_row->>'deleted_at' IS NULL THEN operation='restore';
+  ELSIF before_row->>'published' IS DISTINCT FROM after_row->>'published' THEN operation=CASE WHEN (after_row->>'published')::boolean THEN 'enable' ELSE 'hide' END;
+  END IF;
+ ELSIF TG_TABLE_NAME='campaigns' AND TG_OP='UPDATE' AND before_row->>'archived' IS DISTINCT FROM after_row->>'archived' THEN
+  operation=CASE WHEN (after_row->>'archived')::boolean THEN 'archive' ELSE 'restore' END;
+ END IF;
+ description=COALESCE(NULLIF(item->>'title',''),item->>'name',item->>'alt_text',CASE WHEN TG_TABLE_NAME='settings' THEN 'Configuración comercial' WHEN TG_TABLE_NAME='site_appearance' THEN 'Personalización visual' ELSE '' END);
+ INSERT INTO admin_audit(resource,action,record_id,label) VALUES(TG_TABLE_NAME,operation,COALESCE(item->>'id',item->>'object_key',''),left(description,150));
+ RETURN NULL;
+END $audit$;
+DO $audit_setup$
+DECLARE name text;
+BEGIN
+ FOREACH name IN ARRAY ARRAY['posts','campaigns','banners','settings','site_appearance','media_assets'] LOOP
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='andrea_audit_change' AND tgrelid=to_regclass('public.'||name)) THEN
+   EXECUTE format('CREATE TRIGGER andrea_audit_change AFTER INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION andrea_audit_change()',name);
+  END IF;
+ END LOOP;
+END $audit_setup$;
