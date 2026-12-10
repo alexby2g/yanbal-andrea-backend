@@ -94,3 +94,6 @@ CREATE TABLE IF NOT EXISTS site_appearance (
  CHECK(jsonb_typeof(data)='object')
 );
 INSERT INTO site_appearance(id) VALUES(1) ON CONFLICT DO NOTHING;
+
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS video_key text;
+CREATE TABLE IF NOT EXISTS media_assets(object_key text PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('image','video')),title text NOT NULL,bytes integer NOT NULL CHECK(bytes>0 AND bytes<=26214400),created_at timestamptz NOT NULL DEFAULT now());

@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 const env=process.env;
@@ -33,7 +33,7 @@ async function saveImage(file){if(!file)return null;if(!r2)throw error(503,'Conf
 async function removeImage(key){if(key&&r2){try{await r2.send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:key}));}catch(e){console.error('No se pudo limpiar objeto R2',key,e.name);}}}
 function galleryKeys(row){return row?.image_keys?.length?[...row.image_keys]:row?.image_key?[row.image_key]:[];}
 function imageUrl(key){return key&&env.R2_PUBLIC_URL?env.R2_PUBLIC_URL.replace(/\/$/,'')+'/'+key:null;}
-function publicPost(row){const {image_key,image_keys,price,old_price,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls};}
+function publicPost(row){const {image_key,image_keys,price,old_price,video_key,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls,video_url:imageUrl(video_key)};}
 function galleryPlan(req,previous){
  const old=galleryKeys(previous), legacy=req.files?.image||[], files=req.files?.images||[];
  if(legacy.length&&files.length)throw error(400,'Usa un solo formato de carga.');
@@ -50,6 +50,7 @@ function galleryPlan(req,previous){
  const order=list.map(item=>{
   if(!item||typeof item!=='object')throw error(400,'Imagen inválida.');
   if(typeof item.url==='string'&&urls.has(item.url)&&!usedOld.has(item.url)){usedOld.add(item.url);return {key:urls.get(item.url)};}
+  if(typeof item.libraryKey==='string'&&item.libraryKey.length<=200)return {libraryKey:item.libraryKey};
   if(Number.isInteger(item.newIndex)&&item.newIndex>=0&&item.newIndex<files.length&&!usedNew.has(item.newIndex)){usedNew.add(item.newIndex);return {newIndex:item.newIndex};}
   throw error(400,'Imagen desconocida o repetida.');
  });
@@ -60,7 +61,7 @@ async function saveGallery(plan,created){
  if(plan.order.length>MAX_IMAGES)throw error(400,'Máximo 8 fotografías por publicación.');
  for(const file of plan.files)imageType(file.buffer);
  for(const file of plan.files)created.push(await saveImage(file));
- return plan.order.map(item=>item.key||created[item.newIndex]);
+ const result=[];for(const item of plan.order){if(item.libraryKey){const key=await copyMedia(item.libraryKey,'image');created.push(key);result.push(key);}else result.push(item.key||created[item.newIndex]);}return result;
 }
 async function cleanupKeys(keys){for(const key of keys)await removeImage(key);}
 function str(v,max,required=false){if(v===undefined||v===null)v='';if(typeof v!=='string')throw error(400,'Texto inválido.');v=v.trim();if(v.length>max||(required&&!v))throw error(400,`Campo de texto inválido (máximo ${max}).`);return v;}
@@ -68,7 +69,7 @@ function bool(v){return v===true||v==='true';}
 function postData(b){const kind=str(b.kind,20,true);if(!['product','promotion','news'].includes(kind))throw error(400,'Tipo inválido.');const price=null,old=null;return [kind,str(b.title,150,true),str(b.description,10000),str(b.category,80)||'Otros',price,old,bool(b.published),bool(b.featured)];}
 function url(v){const s=str(v,1000);if(!s)return '';let u;try{u=new URL(s);}catch{throw error(400,'Enlace inválido.');}if(u.protocol!=='https:')throw error(400,'Utiliza enlaces HTTPS.');return u.href;}
 function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID inválido.');return req.params.id;}
-app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true});}));
+app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
 app.get('/api/posts',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM posts WHERE published=true ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost))));
 app.post('/api/auth/login',rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Demasiados intentos. Intenta más tarde.'}}),wrap(async(req,res)=>{const email=str(req.body.email,254,true).toLowerCase(),password=str(req.body.password,256,true);const user=(await pool.query('SELECT * FROM admins WHERE email=$1',[email])).rows[0];const valid=verify(password,user?.password_hash||dummyHash);if(!user||!valid)throw error(401,'Correo o contraseña incorrectos.');res.json({token:jwt.sign({sub:String(user.id)},env.JWT_SECRET,{algorithm:'HS256',expiresIn:'4h',issuer:'andrea-api',audience:'andrea-admin'})});}));
@@ -77,26 +78,28 @@ app.post('/api/admin/posts',auth,upload,wrap(async(req,res)=>{
  const p=postData(req.body),created=[];let row;
  try{
   const keys=await saveGallery(galleryPlan(req,null),created);
-  row=(await pool.query('INSERT INTO posts(kind,title,description,category,price,old_price,published,featured,image_key,image_keys) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',[...p,keys[0]||null,keys])).rows[0];
+  const video=await planVideo(req,null,created);
+  row=(await pool.query('INSERT INTO posts(kind,title,description,category,price,old_price,published,featured,image_key,image_keys,video_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',[...p,keys[0]||null,keys,video])).rows[0];
  }catch(e){await cleanupKeys(created);throw e;}
  res.status(201).json(publicPost(row));
 }));
 app.put('/api/admin/posts/:id',auth,upload,wrap(async(req,res)=>{
- const postId=id(req),p=postData(req.body),created=[];let previous,row,client,keys;
+ const postId=id(req),p=postData(req.body),created=[];let previous,row,client,keys,video;
  try{
   client=await pool.connect();await client.query('BEGIN');
   previous=(await client.query('SELECT * FROM posts WHERE id=$1 FOR UPDATE',[postId])).rows[0];
   if(!previous)throw error(404,'Publicación no encontrada.');
   keys=await saveGallery(galleryPlan(req,previous),created);
-  row=(await client.query('UPDATE posts SET kind=$1,title=$2,description=$3,category=$4,price=COALESCE($5::numeric,price),old_price=COALESCE($6::numeric,old_price),published=$7,featured=$8,image_key=$9,image_keys=$10,updated_at=now() WHERE id=$11 RETURNING *',[...p,keys[0]||null,keys,postId])).rows[0];
+  video=await planVideo(req,previous,created,client);
+  row=(await client.query('UPDATE posts SET kind=$1,title=$2,description=$3,category=$4,price=COALESCE($5::numeric,price),old_price=COALESCE($6::numeric,old_price),published=$7,featured=$8,image_key=$9,image_keys=$10,video_key=$11,updated_at=now() WHERE id=$12 RETURNING *',[...p,keys[0]||null,keys,video,postId])).rows[0];
   await client.query('COMMIT');
  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await cleanupKeys(created);throw e;}finally{client?.release();}
- await cleanupKeys(galleryKeys(previous).filter(key=>!keys.includes(key)));res.json(publicPost(row));
+ await cleanupKeys(galleryKeys(previous).filter(key=>!keys.includes(key)));if(previous.video_key!==video)await removeImage(previous.video_key);res.json(publicPost(row));
 }));
 app.delete('/api/admin/posts/:id',auth,wrap(async(req,res)=>{
- const row=(await pool.query('DELETE FROM posts WHERE id=$1 RETURNING image_key,image_keys',[id(req)])).rows[0];
+ const row=(await pool.query('DELETE FROM posts WHERE id=$1 RETURNING image_key,image_keys,video_key',[id(req)])).rows[0];
  if(!row)throw error(404,'Publicación no encontrada.');
- await cleanupKeys(galleryKeys(row));res.status(204).end();
+ await cleanupKeys(galleryKeys(row));await removeImage(row.video_key);res.status(204).end();
 }));
 app.put('/api/admin/settings',auth,wrap(async(req,res)=>{const b=req.body;const phone=str(b.whatsapp,20).replace(/\D/g,'');if(phone&&!/^\d{8,15}$/.test(phone))throw error(400,'WhatsApp inválido; incluye código de país.');const row=(await pool.query('UPDATE settings SET business_name=$1,whatsapp=$2,catalog_url=$3,intro=$4,instagram_url=$5 WHERE id=1 RETURNING *',[str(b.business_name,100,true),phone,url(b.catalog_url),str(b.intro,200,true),url(b.instagram_url)])).rows[0];res.json(row);}));
 
@@ -223,8 +226,56 @@ app.put('/api/admin/appearance',auth,appearanceUpload,wrap(async(req,res)=>{
  if(previous.logo_key&&previous.logo_key!==row.logo_key)await removeImage(previous.logo_key);
  res.json(appearanceResponse(row,intro));
 }));
+// Media library: existing assets are read-only; reuse creates independent copies.
+const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL";
+function mediaResponse(row){return {...row,url:imageUrl(row.key)};}
+async function copyMedia(key,kind,db=pool){
+ if(!r2)throw error(503,'Almacenamiento no configurado.');
+ if(typeof key!=='string'||! /^(catalog|library)\/[a-f0-9-]{36}\.(jpg|png|webp|mp4|webm)$/.test(key))throw error(400,'Archivo multimedia inválido.');
+ const found=(await db.query('SELECT 1 FROM ('+mediaUnion+') m WHERE key=$1 AND kind=$2 LIMIT 1',[key,kind])).rowCount;
+ if(!found)throw error(400,'El archivo ya no está disponible en la biblioteca.');
+ const dest='catalog/'+randomUUID()+'.'+key.split('.').pop();
+ await r2.send(new CopyObjectCommand({Bucket:env.R2_BUCKET,Key:dest,CopySource:'/'+env.R2_BUCKET+'/'+key}));
+ return dest;
+}
+async function planVideo(req,previous,created,db=pool){
+ const action=req.body.video_action;
+ if(action===undefined||action==='keep')return previous?.video_key||null;
+ if(action==='remove')return null;
+ if(action!=='library')throw error(400,'Opción de video inválida.');
+ const key=await copyMedia(req.body.video_library_key,'video',db);created.push(key);return key;
+}
+const MEDIA_MAX=25*1024*1024;
+const libraryUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:MEDIA_MAX,files:1,fields:2,fieldSize:1000,parts:4}}).single('media');
+let uploadingMedia=false;
+function oneUpload(req,res,next){if(uploadingMedia)return res.status(429).json({error:'Ya hay una carga multimedia en curso.'});uploadingMedia=true;let done=false;const release=()=>{if(!done){done=true;uploadingMedia=false;}};res.once('finish',release);res.once('close',release);next();}
+function mediaType(file){
+ const b=file.buffer;
+ if(file.mimetype==='video/mp4'&&b.length>12&&b.toString('ascii',4,8)==='ftyp')return ['mp4','video/mp4','video'];
+ if(file.mimetype==='video/webm'&&b.length>8&&b.subarray(0,4).equals(Buffer.from([26,69,223,163]))&&b.subarray(0,4096).includes(Buffer.from('webm')))return ['webm','video/webm','video'];
+ if(b.length>5*1024*1024)throw error(400,'Las imágenes deben pesar como máximo 5 MB.');
+ const [ext,type]=imageType(b);return [ext,type,'image'];
+}
+app.get('/api/admin/media',auth,wrap(async(req,res)=>{
+ const rows=(await pool.query('SELECT * FROM (SELECT DISTINCT ON (key) * FROM ('+mediaUnion+') u ORDER BY key,owned DESC,created_at DESC) m ORDER BY created_at DESC LIMIT 2000')).rows;
+ res.json(rows.map(mediaResponse));
+}));
+app.post('/api/admin/media',auth,rateLimit({windowMs:60000,limit:20}),oneUpload,libraryUpload,wrap(async(req,res)=>{
+ if(!req.file)throw error(400,'Selecciona una fotografía o un video.');
+ if(!r2)throw error(503,'Almacenamiento no configurado.');
+ const [ext,type,kind]=mediaType(req.file),title=str(req.body.title,150,true),key='library/'+randomUUID()+'.'+ext;
+ await r2.send(new PutObjectCommand({Bucket:env.R2_BUCKET,Key:key,Body:req.file.buffer,ContentType:type,CacheControl:'public, max-age=86400'}));
+ let row;try{row=(await pool.query('INSERT INTO media_assets(object_key,kind,title,bytes) VALUES($1,$2,$3,$4) RETURNING object_key AS key,kind,title,bytes,created_at,true AS owned',[key,kind,title,req.file.size])).rows[0];}catch(e){await removeImage(key);throw e;}
+ res.status(201).json(mediaResponse(row));
+}));
+app.delete('/api/admin/media',auth,wrap(async(req,res)=>{
+ const key=str(req.body.key,200,true);
+ const row=(await pool.query('DELETE FROM media_assets WHERE object_key=$1 RETURNING object_key',[key])).rows[0];
+ if(!row)throw error(404,'Solo se pueden eliminar archivos propios de la biblioteca.');
+ await removeImage(row.object_key);res.status(204).end();
+}));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
-app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: máximo 8 imágenes, cada una de hasta 5 MB.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
+app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
 await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
 await pool.query('INSERT INTO admins(email,password_hash) VALUES($1,$2) ON CONFLICT(email) DO NOTHING',[env.ADMIN_EMAIL.trim().toLowerCase(),hash(env.ADMIN_PASSWORD.trim())]);
 const server=app.listen(Number(env.PORT||4000),'0.0.0.0',()=>console.log('API lista'));process.on('SIGTERM',()=>server.close(()=>pool.end()));
