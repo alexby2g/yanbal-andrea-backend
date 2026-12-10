@@ -120,6 +120,8 @@ ALTER TABLE posts ADD COLUMN IF NOT EXISTS visible_from date;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS visible_until date;
 CREATE INDEX IF NOT EXISTS posts_campaign_idx ON posts(campaign_id);
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS reel_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS reel_order integer NOT NULL DEFAULT 0 CHECK(reel_order BETWEEN 0 AND 9999);
 CREATE OR REPLACE VIEW visible_posts AS
  SELECT p.* FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id
  WHERE p.published AND p.deleted_at IS NULL
@@ -160,3 +162,12 @@ BEGIN
   END IF;
  END LOOP;
 END $audit_setup$;
+
+-- Keep previously aggregated analytics; add one page category.
+DO $reels_analytics$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='analytics_daily'::regclass AND conname='analytics_daily_page_check' AND pg_get_constraintdef(oid) NOT LIKE '%reels%') THEN
+  ALTER TABLE analytics_daily DROP CONSTRAINT analytics_daily_page_check;
+  ALTER TABLE analytics_daily ADD CONSTRAINT analytics_daily_page_check CHECK(page IN ('home','catalog','magazine','memories','product','other','reels'));
+ END IF;
+END $reels_analytics$;

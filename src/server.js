@@ -280,7 +280,7 @@ app.delete('/api/admin/media',auth,wrap(async(req,res)=>{
 
 // First-party aggregate analytics: no visitor IDs, IP addresses, messages or contact data stored.
 const analyticsKinds=new Set(['session_start','page_view','product_view','photo_view','favorite_add','whatsapp_click','whatsapp_product','video_play']);
-const analyticsPages=new Set(['home','catalog','magazine','memories','product','other']);
+const analyticsPages=new Set(['home','catalog','magazine','memories','product','other','reels']);
 app.post('/api/analytics/events',rateLimit({windowMs:60000,limit:90,standardHeaders:true,legacyHeaders:false}),wrap(async(req,res)=>{
  if(!allowed.includes(req.get('origin')||''))throw error(403,'Origen no permitido.');
  if(req.get('sec-gpc')==='1'||req.get('dnt')==='1')return res.status(204).end();
@@ -385,6 +385,14 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('backup','export',$1,'Exportación de contenido y referencias multimedia')",[req.admin.sub]);
   res.set('Cache-Control','no-store').json(snapshot);
  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+}));
+
+app.put('/api/admin/reels/:id',auth,wrap(async(req,res)=>{
+ const b=req.body||{},revision=str(b.revision,60,true);
+ if(typeof b.enabled!=='boolean'||!Number.isInteger(b.order)||b.order<0||b.order>9999||!Number.isFinite(Date.parse(revision)))throw error(400,'Configuración de video inválida.');
+ const row=(await pool.query("UPDATE posts SET reel_enabled=$1,reel_order=$2,updated_at=now() WHERE id=$3 AND deleted_at IS NULL AND video_key IS NOT NULL AND date_trunc('milliseconds',updated_at)=$4::timestamptz RETURNING *",[b.enabled,b.order,id(req),revision])).rows[0];
+ if(!row)throw error(409,'El video cambió o ya no existe. Actualiza la lista.');
+ res.json(publicPost(row));
 }));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
