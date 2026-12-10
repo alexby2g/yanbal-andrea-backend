@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/server.js && node --check src/account-security.js && node --check src/security-crypto.js && node --check src/seasons.js && node --check src/music.js && node --check src/gifts.js && node --check src/assistant.js && node --check src/testimonials.js && node --check src/perfume-finder.js",
+    "check": "node --check src/server.js && node --check src/account-security.js && node --check src/security-crypto.js && node --check src/seasons.js && node --check src/music.js && node --check src/gifts.js && node --check src/assistant.js && node --check src/testimonials.js && node --check src/perfume-finder.js && node --check src/consultant-samples.js",
     "test": "node --test tests/*.test.js",
     "prestart": "npm run check && npm test"
   },

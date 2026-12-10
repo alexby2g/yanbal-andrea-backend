@@ -398,3 +398,15 @@ CREATE TABLE IF NOT EXISTS consultant_sample_rates(
  bulk_price numeric(10,2) NOT NULL CHECK(bulk_price>=0),
  bulk_min integer NOT NULL CHECK(bulk_min>=2)
 );
+
+-- Demonstrators: publication controls and original PNG support.
+ALTER TABLE consultant_samples ADD COLUMN IF NOT EXISTS published boolean NOT NULL DEFAULT false;
+ALTER TABLE consultant_samples ADD COLUMN IF NOT EXISTS photo_mime text NOT NULL DEFAULT 'image/webp';
+CREATE TABLE IF NOT EXISTS consultant_sample_settings(
+ id integer PRIMARY KEY CHECK(id=1),
+ enabled boolean NOT NULL DEFAULT true,show_home boolean NOT NULL DEFAULT true,show_catalog boolean NOT NULL DEFAULT true,
+ title text NOT NULL DEFAULT 'Descubre nuestros demostradores' CHECK(length(title) BETWEEN 1 AND 100),
+ intro text NOT NULL DEFAULT 'Explora muestras de perfumes, cuidado de la piel y protección solar. Consulta con Andrea las condiciones y disponibilidad.' CHECK(length(intro) BETWEEN 1 AND 350),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO consultant_sample_settings(id) VALUES(1) ON CONFLICT DO NOTHING;

@@ -1,3 +1,4 @@
+import {registerSamples,sampleSummarySelect} from './consultant-samples.js';
 import 'dotenv/config';
 import { registerMusic, musicSelect, musicView } from './music.js';
 import {registerSeasons,seasonSelect,seasonView as renderSeason} from './seasons.js';
@@ -422,7 +423,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant','gift_settings','gift_collections','gift_collection_items','perfume_finder_settings','perfume_profiles','consultant_samples','consultant_sample_rates']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant','gift_settings','gift_collections','gift_collection_items','perfume_finder_settings','perfume_profiles','consultant_samples','consultant_sample_rates','consultant_sample_settings']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -493,6 +494,7 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
    (SELECT to_jsonb(f) FROM (${perfumeSettingsSelect}) f) AS perfume_settings,
    (SELECT COALESCE(jsonb_agg(to_jsonb(f)),'[]'::jsonb) FROM (${perfumeProfilesSelect}) f) AS perfume_profiles,
    (SELECT to_jsonb(g) FROM (${giftSettingsSelect}) g) AS gift_settings,
+   (SELECT to_jsonb(s) FROM (${sampleSummarySelect}) s) AS samples,
    (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY g.featured DESC,g.sort_order,g.id::bigint),'[]'::jsonb) FROM (${giftCollectionsSelect}) g) AS gift_collections
  `;
  const {rows:[r]}=await pool.query(query);
@@ -507,6 +509,7 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
   music:musicView(r.music,imageUrl),
   assistant:assistantView(r.assistant),
   perfume_finder:{settings:perfumeSettingsView(r.perfume_settings),profiles:r.perfume_profiles},
+  samples:r.samples,
   gifts:{settings:giftSettingsView(r.gift_settings),collections:r.gift_collections.map(g=>giftCollectionView(g,imageUrl))}
  });
 }));
@@ -514,18 +517,7 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
 registerSeasons({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,r2,env,oneUpload});
 registerAssistant({app,pool,auth,wrap,error,str});
 registerPerfumeFinder({app,pool,auth,wrap,error,str});
-app.get('/api/admin/consultant-samples',auth,wrap(async(req,res)=>{
- const {rows:[d]}=await pool.query(`SELECT
- (SELECT COALESCE(jsonb_agg(jsonb_build_object('code',code,'group_name',group_name,'section',section,'title',title,'presentation',presentation,'sort_order',sort_order,'has_photo',photo IS NOT NULL) ORDER BY sort_order,code),'[]'::jsonb) FROM consultant_samples) AS samples,
- (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY group_name),'[]'::jsonb) FROM consultant_sample_rates r) AS rates`);
- res.set('Cache-Control','private, no-store').json(d);
-}));
-app.get('/api/admin/consultant-samples/:code/photo',auth,wrap(async(req,res)=>{
- if(!/^\d{5}$/.test(req.params.code))throw error(400,'Código inválido.');
- const {rows:[r]}=await pool.query("SELECT encode(photo,'base64') AS photo FROM consultant_samples WHERE code=$1 AND photo IS NOT NULL",[req.params.code]);
- if(!r)throw error(404,'Fotografía no disponible.');
- res.set('Cache-Control','private, no-store').json({photo:'data:image/webp;base64,'+r.photo});
-}));
+registerSamples({app,pool,auth,wrap,error,str,oneUpload});
 
 registerGifts({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,oneUpload});
 registerTestimonials({app,pool,auth,wrap,error,str,imageType});
