@@ -103,3 +103,25 @@ CREATE TABLE IF NOT EXISTS analytics_daily (
  day date NOT NULL, kind text NOT NULL CHECK(kind IN ('session_start','page_view','product_view','photo_view','favorite_add','whatsapp_click','whatsapp_product','video_play')),
  page text NOT NULL CHECK(page IN ('home','catalog','magazine','memories','product','other')), post_id bigint NOT NULL DEFAULT 0 CHECK(post_id>=0), photo smallint NOT NULL DEFAULT 0 CHECK(photo BETWEEN 0 AND 8), total bigint NOT NULL DEFAULT 0 CHECK(total>=0), PRIMARY KEY(day,kind,page,post_id,photo)
 );
+
+-- Campaign management. Existing posts remain unscheduled and retain their visibility.
+CREATE TABLE IF NOT EXISTS campaigns (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ code text NOT NULL CHECK(code ~ '^C(0[1-9]|1[0-3])$'),
+ year integer NOT NULL CHECK(year BETWEEN 2000 AND 2100),
+ name text NOT NULL CHECK(length(name) BETWEEN 1 AND 120),
+ start_date date NOT NULL,end_date date NOT NULL CHECK(end_date>=start_date),
+ archived boolean NOT NULL DEFAULT false,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE(code,year)
+);
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS campaign_id bigint REFERENCES campaigns(id) ON DELETE RESTRICT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS visible_from date;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS visible_until date;
+CREATE INDEX IF NOT EXISTS posts_campaign_idx ON posts(campaign_id);
+CREATE OR REPLACE VIEW visible_posts AS
+ SELECT p.* FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id
+ WHERE p.published
+ AND (p.visible_from IS NULL OR p.visible_from<=(now() AT TIME ZONE 'America/La_Paz')::date)
+ AND (p.visible_until IS NULL OR p.visible_until>=(now() AT TIME ZONE 'America/La_Paz')::date)
+ AND (p.campaign_id IS NULL OR (NOT c.archived AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN c.start_date AND c.end_date));

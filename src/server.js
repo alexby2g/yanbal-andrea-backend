@@ -33,7 +33,7 @@ async function saveImage(file){if(!file)return null;if(!r2)throw error(503,'Conf
 async function removeImage(key){if(key&&r2){try{await r2.send(new DeleteObjectCommand({Bucket:env.R2_BUCKET,Key:key}));}catch(e){console.error('No se pudo limpiar objeto R2',key,e.name);}}}
 function galleryKeys(row){return row?.image_keys?.length?[...row.image_keys]:row?.image_key?[row.image_key]:[];}
 function imageUrl(key){return key&&env.R2_PUBLIC_URL?env.R2_PUBLIC_URL.replace(/\/$/,'')+'/'+key:null;}
-function publicPost(row){const {image_key,image_keys,price,old_price,video_key,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls,video_url:imageUrl(video_key)};}
+function publicPost(row){const {image_key,image_keys,price,old_price,video_key,campaign_id,visible_from,visible_until,effective_visible,campaign_name,...data}=row;const image_urls=galleryKeys(row).map(imageUrl).filter(Boolean);return {...data,price:null,old_price:null,image_url:image_urls[0]||null,image_urls,video_url:imageUrl(video_key)};}
 function galleryPlan(req,previous){
  const old=galleryKeys(previous), legacy=req.files?.image||[], files=req.files?.images||[];
  if(legacy.length&&files.length)throw error(400,'Usa un solo formato de carga.');
@@ -71,9 +71,9 @@ function url(v){const s=str(v,1000);if(!s)return '';let u;try{u=new URL(s);}catc
 function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID inválido.');return req.params.id;}
 app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
-app.get('/api/posts',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM posts WHERE published=true ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost))));
+app.get('/api/posts',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query('SELECT * FROM visible_posts ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost));}));
 app.post('/api/auth/login',rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Demasiados intentos. Intenta más tarde.'}}),wrap(async(req,res)=>{const email=str(req.body.email,254,true).toLowerCase(),password=str(req.body.password,256,true);const user=(await pool.query('SELECT * FROM admins WHERE email=$1',[email])).rows[0];const valid=verify(password,user?.password_hash||dummyHash);if(!user||!valid)throw error(401,'Correo o contraseña incorrectos.');res.json({token:jwt.sign({sub:String(user.id)},env.JWT_SECRET,{algorithm:'HS256',expiresIn:'4h',issuer:'andrea-api',audience:'andrea-admin'})});}));
-app.get('/api/admin/posts',auth,wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM posts ORDER BY updated_at DESC LIMIT 1000')).rows.map(publicPost))));
+app.get('/api/admin/posts',auth,wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query("SELECT p.*,p.visible_from::text AS visible_from,p.visible_until::text AS visible_until,c.name AS campaign_name,(v.id IS NOT NULL) AS effective_visible FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id LEFT JOIN visible_posts v ON v.id=p.id ORDER BY p.updated_at DESC LIMIT 1000")).rows.map(p=>({...publicPost(p),campaign_id:p.campaign_id,visible_from:p.visible_from,visible_until:p.visible_until,campaign_name:p.campaign_name,effective_visible:p.effective_visible})));}));
 app.post('/api/admin/posts',auth,upload,wrap(async(req,res)=>{
  const p=postData(req.body),created=[];let row;
  try{
@@ -122,7 +122,7 @@ async function bannerData(b){
  }
  return [str(b.alt_text,150,true),str(b.title,100),str(b.subtitle,240),str(b.button_text,45),placement,target,value,bool(b.active)];
 }
-app.get('/api/banners',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM banners WHERE active=true ORDER BY sort_order,id LIMIT 40')).rows.map(publicBanner))));
+app.get('/api/banners',wrap(async(req,res)=>res.json((await pool.query("SELECT * FROM banners WHERE active=true AND (target<>'product' OR EXISTS (SELECT 1 FROM visible_posts p WHERE p.id::text=banners.target_value)) ORDER BY sort_order,id LIMIT 40")).rows.map(publicBanner))));
 app.get('/api/admin/banners',auth,wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM banners ORDER BY sort_order,id')).rows.map(publicBanner))));
 app.post('/api/admin/banners',auth,bannerUpload,wrap(async(req,res)=>{
  const values=await bannerData(req.body),layout=bannerLayout(req.body.layout);
@@ -292,7 +292,7 @@ app.post('/api/analytics/events',rateLimit({windowMs:60000,limit:90,standardHead
   if(!Number.isInteger(photo)||photo<0||photo>8||(e.kind==='photo_view'&&photo===0))throw error(400,'Foto inválida.');
   rows.push({kind:e.kind,page:e.page,post_id:post,photo});
  }
- await pool.query("WITH incoming AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(kind text,page text,post_id bigint,photo int)), valid AS (SELECT i.* FROM incoming i LEFT JOIN posts p ON p.id=i.post_id AND p.published WHERE (i.post_id=0 OR p.id IS NOT NULL) AND (i.kind<>'photo_view' OR i.photo<=CASE WHEN cardinality(p.image_keys)>0 THEN cardinality(p.image_keys) WHEN p.image_key IS NOT NULL THEN 1 ELSE 0 END) AND (i.kind<>'video_play' OR p.video_key IS NOT NULL)) INSERT INTO analytics_daily(day,kind,page,post_id,photo,total) SELECT (now() AT TIME ZONE 'America/La_Paz')::date,kind,page,post_id,photo,count(*) FROM valid GROUP BY kind,page,post_id,photo ON CONFLICT(day,kind,page,post_id,photo) DO UPDATE SET total=analytics_daily.total+EXCLUDED.total",[JSON.stringify(rows)]);
+ await pool.query("WITH incoming AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(kind text,page text,post_id bigint,photo int)), valid AS (SELECT i.* FROM incoming i LEFT JOIN visible_posts p ON p.id=i.post_id WHERE (i.post_id=0 OR p.id IS NOT NULL) AND (i.kind<>'photo_view' OR i.photo<=CASE WHEN cardinality(p.image_keys)>0 THEN cardinality(p.image_keys) WHEN p.image_key IS NOT NULL THEN 1 ELSE 0 END) AND (i.kind<>'video_play' OR p.video_key IS NOT NULL)) INSERT INTO analytics_daily(day,kind,page,post_id,photo,total) SELECT (now() AT TIME ZONE 'America/La_Paz')::date,kind,page,post_id,photo,count(*) FROM valid GROUP BY kind,page,post_id,photo ON CONFLICT(day,kind,page,post_id,photo) DO UPDATE SET total=analytics_daily.total+EXCLUDED.total",[JSON.stringify(rows)]);
  res.status(204).end();
 }));
 app.get('/api/admin/analytics',auth,wrap(async(req,res)=>{
@@ -300,6 +300,45 @@ app.get('/api/admin/analytics',auth,wrap(async(req,res)=>{
  const range="day BETWEEN (now() AT TIME ZONE 'America/La_Paz')::date-($1::int-1) AND (now() AT TIME ZONE 'America/La_Paz')::date";
  const q=await pool.query("WITH a AS (SELECT * FROM analytics_daily WHERE "+range+"), dates AS (SELECT generate_series((now() AT TIME ZONE 'America/La_Paz')::date-($1::int-1),(now() AT TIME ZONE 'America/La_Paz')::date,'1 day')::date AS day), daily AS (SELECT d.day,COALESCE(sum(a.total) FILTER(WHERE kind='page_view'),0) AS views,COALESCE(sum(a.total) FILTER(WHERE kind='session_start'),0) AS sessions,COALESCE(sum(a.total) FILTER(WHERE kind='whatsapp_click'),0) AS clicks FROM dates d LEFT JOIN a ON a.day=d.day GROUP BY d.day), top AS (SELECT a.post_id,p.title,p.category,sum(a.total) FILTER(WHERE a.kind='product_view') AS views,sum(a.total) FILTER(WHERE a.kind='whatsapp_product') AS inquiries,sum(a.total) FILTER(WHERE a.kind='favorite_add') AS favorites,sum(a.total) FILTER(WHERE a.kind='photo_view') AS photos FROM a JOIN posts p ON p.id=a.post_id AND p.kind<>'news' GROUP BY a.post_id,p.title,p.category ORDER BY COALESCE(sum(a.total) FILTER(WHERE a.kind='whatsapp_product'),0) DESC,COALESCE(sum(a.total) FILTER(WHERE a.kind='product_view'),0) DESC,a.post_id LIMIT 15), photos AS (SELECT a.post_id,p.title,a.photo,sum(a.total) AS views FROM a JOIN posts p ON p.id=a.post_id WHERE a.kind='photo_view' GROUP BY a.post_id,p.title,a.photo ORDER BY views DESC,a.post_id,a.photo LIMIT 12) SELECT (SELECT COALESCE(jsonb_object_agg(kind,n),'{}'::jsonb) FROM (SELECT kind,sum(total) AS n FROM a GROUP BY kind) t) AS totals,(SELECT COALESCE(jsonb_agg(to_jsonb(d) ORDER BY d.day),'[]'::jsonb) FROM daily d) AS daily,(SELECT COALESCE(jsonb_agg(to_jsonb(t)),'[]'::jsonb) FROM top t) AS products,(SELECT COALESCE(jsonb_agg(to_jsonb(p)),'[]'::jsonb) FROM photos p) AS photos,(SELECT COALESCE(jsonb_object_agg(page,n),'{}'::jsonb) FROM (SELECT page,sum(total) AS n FROM a WHERE kind='page_view' GROUP BY page) t) AS pages",[days]);
  res.set('Cache-Control','no-store').json({days,...q.rows[0]});
+}));
+
+// Campaign dates are inclusive in Bolivia. Visibility is evaluated on every public read.
+function campaignDate(v,required=false){
+ if(v===null||v===undefined||v===''){if(required)throw error(400,'Indica las fechas de la campaña.');return null;}
+ if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v)||v<'2000-01-01'||v>'2100-12-31')throw error(400,'Fecha inválida.');
+ const d=new Date(v+'T00:00:00Z');if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==v)throw error(400,'Fecha inválida.');return v;
+}
+function campaignData(b){
+ const code=str(b.code,3,true).toUpperCase(),year=Number(b.year),name=str(b.name,120,true),start=campaignDate(b.start_date,true),end=campaignDate(b.end_date,true);
+ if(!/^C(0[1-9]|1[0-3])$/.test(code)||!Number.isInteger(year)||year<2000||year>2100||end<start||typeof b.archived!=='boolean')throw error(400,'Revisa código, año, fechas y estado de la campaña.');
+ return [code,year,name,start,end,b.archived];
+}
+const campaignProjection="c.id,c.code,c.year,c.name,c.start_date::text AS start_date,c.end_date::text AS end_date,c.archived,c.updated_at,CASE WHEN c.archived THEN 'archived' WHEN c.start_date>(now() AT TIME ZONE 'America/La_Paz')::date THEN 'scheduled' WHEN c.end_date<(now() AT TIME ZONE 'America/La_Paz')::date THEN 'expired' ELSE 'active' END AS status,(SELECT count(*)::int FROM posts p WHERE p.campaign_id=c.id) AS total_posts,(SELECT count(*)::int FROM visible_posts p WHERE p.campaign_id=c.id) AS visible_posts";
+app.get('/api/admin/campaigns',auth,wrap(async(req,res)=>{
+ res.set('Cache-Control','no-store');const rows=(await pool.query('SELECT '+campaignProjection+" FROM campaigns c ORDER BY c.start_date DESC,c.id DESC")).rows;
+ res.json(rows);
+}));
+app.post('/api/admin/campaigns',auth,wrap(async(req,res)=>{
+ const values=campaignData(req.body||{});try{const row=(await pool.query('INSERT INTO campaigns(code,year,name,start_date,end_date,archived) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',values)).rows[0];res.status(201).json(row);}catch(e){if(e.code==='23505')throw error(409,'Ya existe esa campaña para el año indicado.');throw e;}
+}));
+app.put('/api/admin/campaigns/assignments',auth,wrap(async(req,res)=>{
+ const b=req.body||{},ids=b.ids,action=b.publish_action||'keep';
+ if(!Array.isArray(ids)||!ids.length||ids.length>500||ids.some(x=>typeof x!=='string'||!/^[1-9]\d{0,17}$/.test(x))||new Set(ids).size!==ids.length||!['keep','enable','disable'].includes(action))throw error(400,'Selección inválida.');
+ const campaign=b.campaign_id===null?null:typeof b.campaign_id==='string'&&/^[1-9]\d{0,17}$/.test(b.campaign_id)?b.campaign_id:undefined;
+ if(campaign===undefined)throw error(400,'Selecciona una campaña o sin campaña.');
+ const start=campaignDate(b.visible_from),end=campaignDate(b.visible_until);
+ if(start&&end&&end<start)throw error(400,'La fecha final no puede ser anterior a la inicial.');
+ const client=await pool.connect();try{
+  await client.query('BEGIN');
+  if(campaign&&! (await client.query('SELECT id FROM campaigns WHERE id=$1 FOR SHARE',[campaign])).rowCount)throw error(404,'Campaña no encontrada.');
+  const existing=await client.query('SELECT id FROM posts WHERE id=ANY($1::bigint[]) FOR UPDATE',[ids]);if(existing.rowCount!==ids.length)throw error(409,'La selección cambió. Actualiza las publicaciones.');
+  await client.query("UPDATE posts SET campaign_id=$2,visible_from=$3,visible_until=$4,published=CASE WHEN $5='enable' THEN true WHEN $5='disable' THEN false ELSE published END,updated_at=now() WHERE id=ANY($1::bigint[])",[ids,campaign,start,end,action]);
+  await client.query('COMMIT');res.json({updated:ids.length});
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+}));
+app.put('/api/admin/campaigns/:id',auth,wrap(async(req,res)=>{
+ const b=req.body||{},values=campaignData(b),revision=str(b.revision,60,true);
+ try{const row=(await pool.query('UPDATE campaigns SET code=$1,year=$2,name=$3,start_date=$4,end_date=$5,archived=$6,updated_at=now() WHERE id=$7 AND updated_at=$8::timestamptz RETURNING id',[...values,id(req),revision])).rows[0];if(!row)throw error(409,'La campaña cambió. Recarga el módulo antes de guardar.');res.json(row);}catch(e){if(e.code==='23505')throw error(409,'Ya existe esa campaña para el año indicado.');if(e.code==='22007')throw error(400,'Revisión inválida.');throw e;}
 }));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
