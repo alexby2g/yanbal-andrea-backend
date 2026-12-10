@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { registerMusic, musicSelect, musicView } from './music.js';
 import {registerSeasons,seasonSelect,seasonView as renderSeason} from './seasons.js';
 import {registerAssistant,assistantSelect,assistantView} from './assistant.js';
+import {registerGifts,giftSettingsSelect,giftCollectionsSelect,giftSettingsView,giftCollectionView} from './gifts.js';
 import { registerTestimonials } from './testimonials.js';
 import express from 'express';
 import cors from 'cors';
@@ -234,7 +235,7 @@ app.put('/api/admin/appearance',auth,appearanceUpload,wrap(async(req,res)=>{
  res.json(appearanceResponse(row,intro));
 }));
 // Media library: existing assets are read-only; reuse creates independent copies.
-const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL UNION ALL SELECT k,'image','Diseño de temporada',NULL,updated_at,false FROM seasonal_design CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key]) k WHERE k IS NOT NULL UNION ALL SELECT k,'image',name,NULL,updated_at,false FROM all_seasonal_profiles CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key,top_key,side_key]) k WHERE k IS NOT NULL";
+const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL UNION ALL SELECT k,'image','Diseño de temporada',NULL,updated_at,false FROM seasonal_design CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key]) k WHERE k IS NOT NULL UNION ALL SELECT k,'image',name,NULL,updated_at,false FROM all_seasonal_profiles CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key,top_key,side_key]) k WHERE k IS NOT NULL UNION ALL SELECT cover_key,'image',title,NULL,updated_at,false FROM gift_collections WHERE cover_key IS NOT NULL";
 function mediaResponse(row){return {...row,url:imageUrl(row.key)};}
 async function copyMedia(key,kind,db=pool){
  if(!r2)throw error(503,'Almacenamiento no configurado.');
@@ -380,7 +381,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant','gift_settings','gift_collections','gift_collection_items']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -446,7 +447,9 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
    (SELECT to_jsonb(s) FROM (${seasonSelect}) s) AS season,
    (SELECT to_jsonb(t) FROM (${teamSelect}) t) AS team,
    (SELECT to_jsonb(m) FROM (${musicSelect}) m) AS music,
-   (SELECT to_jsonb(a) FROM (${assistantSelect}) a) AS assistant
+   (SELECT to_jsonb(a) FROM (${assistantSelect}) a) AS assistant,
+   (SELECT to_jsonb(g) FROM (${giftSettingsSelect}) g) AS gift_settings,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY g.featured DESC,g.sort_order,g.id::bigint),'[]'::jsonb) FROM (${giftCollectionsSelect}) g) AS gift_collections
  `;
  const {rows:[r]}=await pool.query(query);
  const timestamps=x=>({...x,created_at:new Date(x.created_at).toISOString(),updated_at:new Date(x.updated_at).toISOString()});
@@ -458,12 +461,14 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
   season:seasonView(r.season),
   team:teamResponse(r.team),
   music:musicView(r.music,imageUrl),
-  assistant:assistantView(r.assistant)
+  assistant:assistantView(r.assistant),
+  gifts:{settings:giftSettingsView(r.gift_settings),collections:r.gift_collections.map(g=>giftCollectionView(g,imageUrl))}
  });
 }));
 
 registerSeasons({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,r2,env,oneUpload});
 registerAssistant({app,pool,auth,wrap,error,str});
+registerGifts({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,oneUpload});
 registerTestimonials({app,pool,auth,wrap,error,str,imageType});
 registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload});
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));

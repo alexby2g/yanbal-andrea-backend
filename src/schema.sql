@@ -297,3 +297,40 @@ CREATE TABLE IF NOT EXISTS beauty_assistant (
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO beauty_assistant(id) VALUES(1) ON CONFLICT DO NOTHING;
+
+-- V3.8: curated collections, independent of catalogue prices or inventory.
+CREATE TABLE IF NOT EXISTS gift_settings (
+ id smallint PRIMARY KEY CHECK(id=1),enabled boolean NOT NULL DEFAULT true,
+ show_home boolean NOT NULL DEFAULT true,title text NOT NULL DEFAULT 'Regalos y detalles',
+ intro text NOT NULL DEFAULT 'Combina tus favoritos y prepara un detalle especial. Andrea te ayudará a confirmar disponibilidad y condiciones.',
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO gift_settings(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS gift_collections (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ title text NOT NULL CHECK(char_length(title) BETWEEN 1 AND 100),
+ description text NOT NULL DEFAULT '' CHECK(char_length(description)<=500),
+ occasion text NOT NULL DEFAULT 'especial' CHECK(occasion IN ('especial','navidad','cumpleanos','aniversario','madre','padre','valentin','agradecimiento')),
+ published boolean NOT NULL DEFAULT false, archived boolean NOT NULL DEFAULT false,
+ featured boolean NOT NULL DEFAULT false,sort_order integer NOT NULL DEFAULT 0 CHECK(sort_order BETWEEN 0 AND 9999),
+ start_date date,end_date date,season_id integer,
+ cover_key text,
+ created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(start_date IS NULL OR end_date IS NULL OR end_date>=start_date)
+);
+CREATE TABLE IF NOT EXISTS gift_collection_items (
+ collection_id bigint NOT NULL REFERENCES gift_collections(id) ON DELETE CASCADE,
+ post_id bigint NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+ position smallint NOT NULL CHECK(position BETWEEN 1 AND 12),
+ PRIMARY KEY(collection_id,post_id),UNIQUE(collection_id,position)
+);
+CREATE INDEX IF NOT EXISTS gift_collection_items_post_idx ON gift_collection_items(post_id);
+CREATE INDEX IF NOT EXISTS gift_collections_public_idx ON gift_collections(featured DESC,sort_order,id) WHERE published AND NOT archived;
+CREATE OR REPLACE VIEW visible_gift_collections AS
+ SELECT c.* FROM gift_collections c WHERE c.published AND NOT c.archived
+ AND (c.start_date IS NULL OR c.start_date<=(now() AT TIME ZONE 'America/La_Paz')::date)
+ AND (c.end_date IS NULL OR c.end_date>=(now() AT TIME ZONE 'America/La_Paz')::date)
+ AND (c.season_id IS NULL OR EXISTS(SELECT 1 FROM effective_season e WHERE e.id=c.season_id))
+ AND EXISTS(SELECT 1 FROM gift_settings WHERE id=1 AND enabled)
+ AND EXISTS(SELECT 1 FROM gift_collection_items i WHERE i.collection_id=c.id)
+ AND NOT EXISTS(SELECT 1 FROM gift_collection_items i LEFT JOIN visible_posts p ON p.id=i.post_id AND p.kind IN ('product','promotion') WHERE i.collection_id=c.id AND p.id IS NULL);
