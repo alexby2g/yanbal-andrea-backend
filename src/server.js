@@ -337,8 +337,8 @@ app.put('/api/admin/campaigns/assignments',auth,wrap(async(req,res)=>{
  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
 }));
 app.put('/api/admin/campaigns/:id',auth,wrap(async(req,res)=>{
- const b=req.body||{},values=campaignData(b),revision=str(b.revision,60,true);
- try{const row=(await pool.query('UPDATE campaigns SET code=$1,year=$2,name=$3,start_date=$4,end_date=$5,archived=$6,updated_at=now() WHERE id=$7 AND updated_at=$8::timestamptz RETURNING id',[...values,id(req),revision])).rows[0];if(!row)throw error(409,'La campaña cambió. Recarga el módulo antes de guardar.');res.json(row);}catch(e){if(e.code==='23505')throw error(409,'Ya existe esa campaña para el año indicado.');if(e.code==='22007')throw error(400,'Revisión inválida.');throw e;}
+ const b=req.body||{},values=campaignData(b),revision=str(b.revision,60,true);if(!Number.isFinite(Date.parse(revision)))throw error(400,'Revisión inválida.');
+ try{const row=(await pool.query('UPDATE campaigns SET code=$1,year=$2,name=$3,start_date=$4,end_date=$5,archived=$6,updated_at=now() WHERE id=$7 AND date_trunc(\'milliseconds\',updated_at)=$8::timestamptz RETURNING id',[...values,id(req),revision])).rows[0];if(!row)throw error(409,'La campaña cambió. Recarga el módulo antes de guardar.');res.json(row);}catch(e){if(e.code==='23505')throw error(409,'Ya existe esa campaña para el año indicado.');if(e.code==='22007')throw error(400,'Revisión inválida.');throw e;}
 }));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
