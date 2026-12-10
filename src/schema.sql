@@ -380,3 +380,21 @@ CREATE TABLE IF NOT EXISTS perfume_profiles(
  updated_at timestamptz NOT NULL DEFAULT now(),
  CHECK(cardinality(aromas)+cardinality(audiences)+cardinality(occasions)>0)
 );
+
+-- Private consultant sample list, separate from public posts.
+CREATE TABLE IF NOT EXISTS consultant_samples(
+ code text PRIMARY KEY CHECK(code ~ '^[0-9]{5}$'),
+ group_name text NOT NULL CHECK(group_name IN ('Perfumes','Piel','Solares')),
+ section text NOT NULL CHECK(section IN ('Femeninos','Masculinos','Cuidado personal','Tratamiento','Protección solar')),
+ title text NOT NULL CHECK(length(title) BETWEEN 1 AND 150),
+ presentation text NOT NULL CHECK(length(presentation) BETWEEN 1 AND 40),
+ sort_order integer NOT NULL DEFAULT 0,
+ photo bytea CHECK(photo IS NULL OR octet_length(photo)<=1048576),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS consultant_sample_rates(
+ group_name text PRIMARY KEY CHECK(group_name IN ('Perfumes','Piel','Solares')),
+ unit_price numeric(10,2) NOT NULL CHECK(unit_price>=0),
+ bulk_price numeric(10,2) NOT NULL CHECK(bulk_price>=0),
+ bulk_min integer NOT NULL CHECK(bulk_min>=2)
+);
