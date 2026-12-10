@@ -351,3 +351,12 @@ CREATE TABLE IF NOT EXISTS admin_sessions(
 );
 CREATE INDEX IF NOT EXISTS admin_sessions_user_idx ON admin_sessions(admin_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS admin_sessions_expiry_idx ON admin_sessions(expires_at);
+
+-- V4.0: report visits to the gift studio separately, preserve historical counters.
+DO $gifts_analytics$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='analytics_daily'::regclass AND conname='analytics_daily_page_check' AND pg_get_constraintdef(oid) NOT LIKE '%gifts%') THEN
+  ALTER TABLE analytics_daily DROP CONSTRAINT analytics_daily_page_check;
+  ALTER TABLE analytics_daily ADD CONSTRAINT analytics_daily_page_check CHECK(page IN ('home','catalog','magazine','memories','product','other','reels','team','gifts'));
+ END IF;
+END $gifts_analytics$;

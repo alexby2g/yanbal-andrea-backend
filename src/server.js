@@ -75,7 +75,7 @@ function bool(v){return v===true||v==='true';}
 function postData(b){const kind=str(b.kind,20,true);if(!['product','promotion','news'].includes(kind))throw error(400,'Tipo inválido.');const price=null,old=null;return [kind,str(b.title,150,true),str(b.description,10000),str(b.category,80)||'Otros',price,old,bool(b.published),bool(b.featured)];}
 function url(v){const s=str(v,1000);if(!s)return '';let u;try{u=new URL(s);}catch{throw error(400,'Enlace inválido.');}if(u.protocol!=='https:')throw error(400,'Utiliza enlaces HTTPS.');return u.href;}
 function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID inválido.');return req.params.id;}
-app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
+app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.set('Cache-Control','no-store').json({ok:true,version:'4.0.0',storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
 app.get('/api/posts',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query('SELECT * FROM visible_posts ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost));}));
 accountSecurity.register(app,wrap);
@@ -284,7 +284,7 @@ app.delete('/api/admin/media',auth,wrap(async(req,res)=>{
 
 // First-party aggregate analytics: no visitor IDs, IP addresses, messages or contact data stored.
 const analyticsKinds=new Set(['session_start','page_view','product_view','photo_view','favorite_add','whatsapp_click','whatsapp_product','video_play']);
-const analyticsPages=new Set(['home','catalog','magazine','memories','product','other','reels','team']);
+const analyticsPages=new Set(['home','catalog','magazine','memories','product','other','reels','team','gifts']);
 app.post('/api/analytics/events',rateLimit({windowMs:60000,limit:90,standardHeaders:true,legacyHeaders:false}),wrap(async(req,res)=>{
  if(!allowed.includes(req.get('origin')||''))throw error(403,'Origen no permitido.');
  if(req.get('sec-gpc')==='1'||req.get('dnt')==='1')return res.status(204).end();
@@ -363,7 +363,7 @@ app.put('/api/admin/security/password',auth,rateLimit({windowMs:15*60*1000,limit
  const client=await pool.connect();try{
   await client.query('BEGIN');
   const user=(await client.query('SELECT * FROM admins WHERE id=$1 FOR UPDATE',[req.admin.sub])).rows[0];
-  if(!user||user.session_version!==(req.admin.ver??0))throw error(401,'Inicia sesión nuevamente.');
+  if(!user||user.session_version!==(req.admin.ver??0)||!await accountSecurity.sessionValid(client,user,req.admin))throw error(401,'Inicia sesión nuevamente.');
   if(!verify(current,user.password_hash))throw error(400,'La contraseña actual no es correcta.');
    if(!await accountSecurity.factor(client,user,req.body?.code))throw error(400,'Código de verificación incorrecto, usado o vencido.');
   await client.query('UPDATE admins SET password_hash=$1,totp_pending=NULL,totp_pending_until=NULL WHERE id=$2',[hash(next),user.id]);
@@ -389,6 +389,29 @@ app.get('/api/admin/security/media-check',auth,rateLimit({windowMs:60000,limit:6
   catch(e){const code=e?.$metadata?.httpStatusCode;return {key,status:code===404?'missing':'unknown'};}
  }));results.push(...batch);}
  res.json({offset,total:rows[0]?.total??offset,items:results,next:rows.length===20&&offset+20<rows[0].total?offset+20:null});
+}));
+
+
+app.get('/api/admin/system/status',auth,rateLimit({windowMs:60000,limit:10}),wrap(async(req,res)=>{
+ const started=Date.now();
+ const {rows:[r]}=await pool.query(`
+ SELECT (SELECT count(*)::int FROM visible_posts) AS visible_posts,
+ (SELECT count(*)::int FROM visible_posts WHERE kind IN ('product','promotion')) AS commercial,
+ (SELECT count(*)::int FROM posts WHERE deleted_at IS NULL AND NOT published) AS drafts,
+ (SELECT count(*)::int FROM posts WHERE deleted_at IS NOT NULL) AS trash,
+ (SELECT count(*)::int FROM banners WHERE active AND (target<>'product' OR EXISTS(SELECT 1 FROM visible_posts p WHERE p.id::text=banners.target_value))) AS banners,
+ (SELECT name FROM effective_season) AS season,
+ (SELECT mode FROM seasonal_control WHERE id=1) AS season_mode,
+ (SELECT active FROM (${musicSelect}) m) AS music_active,
+ (SELECT enabled FROM beauty_assistant WHERE id=1) AS assistant_enabled,
+ (SELECT enabled FROM gift_settings WHERE id=1) AS gifts_enabled,
+ (SELECT count(*)::int FROM visible_gift_collections) AS collections,
+ (SELECT count(*)::int FROM testimonials WHERE status='pending') AS pending_reviews,
+ (SELECT totp_cipher IS NOT NULL FROM admins WHERE id=$1) AS totp_enabled,
+ (SELECT count(*)::int FROM admin_sessions s JOIN admins a ON a.id=s.admin_id AND a.session_version=s.session_version WHERE s.admin_id=$1 AND s.revoked_at IS NULL AND s.expires_at>now()) AS sessions,
+ (SELECT count(DISTINCT key)::int FROM (${mediaUnion} UNION ALL SELECT audio_key,'audio',title,NULL,updated_at,false FROM ambient_music UNION ALL SELECT music_key,'audio',name,NULL,updated_at,false FROM all_seasonal_profiles) m WHERE key IS NOT NULL) AS media_references
+ `,[req.admin.sub]);
+ res.json({version:'4.0.0',checked_at:new Date().toISOString(),database:'reachable',query_ms:Date.now()-started,storage_configured:r2Ready,totp_independent_key:typeof env.TOTP_ENCRYPTION_KEY==='string'&&env.TOTP_ENCRYPTION_KEY.length>=32&&env.TOTP_ENCRYPTION_KEY!==env.JWT_SECRET,...r});
 }));
 
 app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(req,res)=>{

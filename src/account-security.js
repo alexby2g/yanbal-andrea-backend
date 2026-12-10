@@ -16,7 +16,8 @@ export function createAccountSecurity({pool,env,verify,dummyHash,error}){
   const digest=crypto.digest(code);if(!u.recovery_hashes.includes(digest))return false;
   await db.query('UPDATE admins SET recovery_hashes=array_remove(recovery_hashes,$1) WHERE id=$2',[digest,u.id]);await audit(db,u.id,'recovery_used','Código de recuperación utilizado');return true;
  }
- async function locked(req,work){const db=await pool.connect();try{await db.query('BEGIN');const u=(await db.query('SELECT * FROM admins WHERE id=$1 FOR UPDATE',[req.admin.sub])).rows[0];if(!u||u.session_version!==(req.admin.ver??0))throw error(401,'Inicia sesión nuevamente.');const result=await work(db,u);await db.query('COMMIT');return result;}catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}}
+ async function sessionValid(db,u,c){if(!c.sid)return !u.totp_cipher;return (await db.query("SELECT 1 FROM admin_sessions WHERE id=$1 AND admin_id=$2 AND session_version=$3 AND revoked_at IS NULL AND expires_at>now()",[c.sid,u.id,u.session_version])).rowCount===1;}
+ async function locked(req,work){const db=await pool.connect();try{await db.query('BEGIN');const u=(await db.query('SELECT * FROM admins WHERE id=$1 FOR UPDATE',[req.admin.sub])).rows[0];if(!u||u.session_version!==(req.admin.ver??0)||!await sessionValid(db,u,req.admin))throw error(401,'Inicia sesión nuevamente.');const result=await work(db,u);await db.query('COMMIT');return result;}catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}}
  const checkPassword=(u,p)=>typeof p==='string'&&p.length<=256&&p.length>0&&verify(p,u.password_hash);
  async function reauth(db,u,b){if(!checkPassword(u,b.password))throw error(400,'Contraseña actual incorrecta.');if(!await factor(db,u,b.code))throw error(400,'Código incorrecto, usado o vencido.');}
  async function revokeAll(db,u){await db.query('UPDATE admins SET session_version=session_version+1 WHERE id=$1',[u.id]);await db.query('UPDATE admin_sessions SET revoked_at=now() WHERE admin_id=$1 AND revoked_at IS NULL',[u.id]);}
@@ -81,5 +82,5 @@ export function createAccountSecurity({pool,env,verify,dummyHash,error}){
   }));
   app.post('/api/admin/security/sessions/all',auth,limit(),wrap(async(req,res)=>{await locked(req,async(db,u)=>{await reauth(db,u,req.body||{});await revokeAll(db,u);await audit(db,u.id,'sessions_revoked','Todas las sesiones revocadas');});res.json({ok:true});}));
  }
- return {auth,register,factor,revokeAll};
+ return {auth,register,factor,revokeAll,sessionValid};
 }
