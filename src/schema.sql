@@ -334,3 +334,20 @@ CREATE OR REPLACE VIEW visible_gift_collections AS
  AND EXISTS(SELECT 1 FROM gift_settings WHERE id=1 AND enabled)
  AND EXISTS(SELECT 1 FROM gift_collection_items i WHERE i.collection_id=c.id)
  AND NOT EXISTS(SELECT 1 FROM gift_collection_items i LEFT JOIN visible_posts p ON p.id=i.post_id AND p.kind IN ('product','promotion') WHERE i.collection_id=c.id AND p.id IS NULL);
+
+-- V3.9: opt-in TOTP, single-use recovery codes, individually revocable sessions.
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS totp_cipher text;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS totp_pending text;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS totp_pending_until timestamptz;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS totp_last_step bigint NOT NULL DEFAULT -1;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS recovery_hashes text[] NOT NULL DEFAULT ARRAY[]::text[];
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS login_failures integer NOT NULL DEFAULT 0;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS login_window timestamptz;
+CREATE TABLE IF NOT EXISTS admin_sessions(
+ id uuid PRIMARY KEY,admin_id integer NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+ session_version integer NOT NULL,device text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),last_seen timestamptz NOT NULL DEFAULT now(),
+ expires_at timestamptz NOT NULL,revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS admin_sessions_user_idx ON admin_sessions(admin_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS admin_sessions_expiry_idx ON admin_sessions(expires_at);

@@ -9,10 +9,10 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
-import jwt from 'jsonwebtoken';
+import {createAccountSecurity} from './account-security.js';
 import pg from 'pg';
 import { S3Client, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 const env=process.env;
 for(const name of ['DATABASE_URL','JWT_SECRET','ADMIN_EMAIL','ADMIN_PASSWORD','FRONTEND_ORIGINS']) if(!env[name]) throw Error(`Falta ${name}`);
@@ -30,10 +30,8 @@ const error=(status,message)=>Object.assign(new Error(message),{status});
 function hash(password,salt=randomBytes(16).toString('hex')){return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;}
 function verify(password,stored){const [salt,value]=stored.split(':');const actual=Buffer.from(hash(password,salt).split(':')[1],'hex');const expected=Buffer.from(value,'hex');return actual.length===expected.length&&timingSafeEqual(actual,expected);}
 const dummyHash=hash(randomBytes(32).toString('hex'));
-function auth(req,res,next){
- let claims;try{const token=(req.headers.authorization||'').match(/^Bearer (.+)$/)?.[1];if(!token)throw Error();claims=jwt.verify(token,env.JWT_SECRET,{algorithms:['HS256'],issuer:'andrea-api',audience:'andrea-admin'});if(!/^[1-9]\d{0,9}$/.test(claims.sub||'')||!Number.isInteger(claims.ver??0))throw Error();}catch{return res.status(401).json({error:'Inicia sesión nuevamente.'});}
- pool.query('SELECT id,session_version FROM admins WHERE id=$1',[claims.sub]).then(({rows})=>{if(!rows[0]||rows[0].session_version!==(claims.ver??0))return res.status(401).json({error:'Inicia sesión nuevamente.'});req.admin=claims;res.set('Cache-Control','no-store');next();}).catch(next);
-}
+const accountSecurity=createAccountSecurity({pool,env,verify,dummyHash,error});
+const auth=accountSecurity.auth;
 const MAX_IMAGES=8;
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:MAX_IMAGES,fields:16,fieldSize:12000,parts:25}}).fields([{name:'image',maxCount:1},{name:'images',maxCount:MAX_IMAGES}]);
 function imageType(b){if(b.length>8&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return ['png','image/png'];if(b.length>3&&b[0]===255&&b[1]===216&&b[2]===255)return ['jpg','image/jpeg'];if(b.length>12&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP')return ['webp','image/webp'];throw error(400,'Solo imágenes JPG, PNG y WebP válidas.');}
@@ -80,7 +78,7 @@ function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID invál
 app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.json({ok:true,storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
 app.get('/api/posts',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query('SELECT * FROM visible_posts ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost));}));
-app.post('/api/auth/login',rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Demasiados intentos. Intenta más tarde.'}}),wrap(async(req,res)=>{const email=str(req.body.email,254,true).toLowerCase(),password=str(req.body.password,256,true);const user=(await pool.query('SELECT * FROM admins WHERE email=$1',[email])).rows[0];const valid=verify(password,user?.password_hash||dummyHash);if(!user||!valid)throw error(401,'Correo o contraseña incorrectos.');await pool.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('account','login',$1,'Inicio de sesión')",[String(user.id)]);res.set('Cache-Control','no-store').json({token:jwt.sign({sub:String(user.id),ver:user.session_version},env.JWT_SECRET,{algorithm:'HS256',expiresIn:'4h',issuer:'andrea-api',audience:'andrea-admin'})});}));
+accountSecurity.register(app,wrap);
 app.get('/api/admin/posts',auth,wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query("SELECT p.*,p.visible_from::text AS visible_from,p.visible_until::text AS visible_until,c.name AS campaign_name,(v.id IS NOT NULL) AS effective_visible FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id LEFT JOIN visible_posts v ON v.id=p.id WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC LIMIT 1000")).rows.map(p=>({...publicPost(p),campaign_id:p.campaign_id,visible_from:p.visible_from,visible_until:p.visible_until,campaign_name:p.campaign_name,effective_visible:p.effective_visible})));}));
 app.post('/api/admin/posts',auth,upload,wrap(async(req,res)=>{
  const p=postData(req.body),created=[];let row;
@@ -363,10 +361,12 @@ app.put('/api/admin/security/password',auth,rateLimit({windowMs:15*60*1000,limit
  if(typeof next!=='string'||next.length<12||next.length>128||next.trim()!==next||next===current)throw error(400,'Utiliza una contraseña diferente de 12 a 128 caracteres, sin espacios al principio o al final.');
  const client=await pool.connect();try{
   await client.query('BEGIN');
-  const user=(await client.query('SELECT id,password_hash,session_version FROM admins WHERE id=$1 FOR UPDATE',[req.admin.sub])).rows[0];
+  const user=(await client.query('SELECT * FROM admins WHERE id=$1 FOR UPDATE',[req.admin.sub])).rows[0];
   if(!user||user.session_version!==(req.admin.ver??0))throw error(401,'Inicia sesión nuevamente.');
   if(!verify(current,user.password_hash))throw error(400,'La contraseña actual no es correcta.');
-  await client.query('UPDATE admins SET password_hash=$1,session_version=session_version+1 WHERE id=$2',[hash(next),user.id]);
+   if(!await accountSecurity.factor(client,user,req.body?.code))throw error(400,'Código de verificación incorrecto, usado o vencido.');
+  await client.query('UPDATE admins SET password_hash=$1,totp_pending=NULL,totp_pending_until=NULL WHERE id=$2',[hash(next),user.id]);
+   await accountSecurity.revokeAll(client,user);
   await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('account','password_change',$1,'Contraseña actualizada; sesiones revocadas')",[String(user.id)]);
   await client.query('COMMIT');res.json({ok:true});
  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
@@ -388,6 +388,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   snapshot.media=(await client.query('SELECT DISTINCT key FROM ('+mediaUnion+' UNION ALL SELECT audio_key,\'audio\',title,NULL,updated_at,false FROM ambient_music UNION ALL SELECT music_key,\'audio\',name,NULL,updated_at,false FROM all_seasonal_profiles) m WHERE key IS NOT NULL ORDER BY key')).rows.map(r=>({key:r.key,url:imageUrl(r.key)}));
   await client.query('COMMIT');
   await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('backup','export',$1,'Exportación de contenido y referencias multimedia')",[req.admin.sub]);
+  snapshot.integrity={algorithm:'SHA-256',encoding:'JSON.stringify without integrity',digest:createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')};
   res.set('Cache-Control','no-store').json(snapshot);
  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
 }));
