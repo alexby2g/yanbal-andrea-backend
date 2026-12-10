@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { registerMusic, musicSelect, musicView } from './music.js';
 import {registerSeasons,seasonSelect,seasonView as renderSeason} from './seasons.js';
 import {registerAssistant,assistantSelect,assistantView} from './assistant.js';
+import {registerPerfumeFinder,perfumeSettingsSelect,perfumeProfilesSelect,perfumeSettingsView} from './perfume-finder.js';
 import {registerGifts,giftSettingsSelect,giftCollectionsSelect,giftSettingsView,giftCollectionView} from './gifts.js';
 import { registerTestimonials } from './testimonials.js';
 import express from 'express';
@@ -75,7 +76,7 @@ function bool(v){return v===true||v==='true';}
 function postData(b){const kind=str(b.kind,20,true);if(!['product','promotion','news'].includes(kind))throw error(400,'Tipo inválido.');const price=null,old=null;return [kind,str(b.title,150,true),str(b.description,10000),str(b.category,80)||'Otros',price,old,bool(b.published),bool(b.featured)];}
 function url(v){const s=str(v,1000);if(!s)return '';let u;try{u=new URL(s);}catch{throw error(400,'Enlace inválido.');}if(u.protocol!=='https:')throw error(400,'Utiliza enlaces HTTPS.');return u.href;}
 function id(req){if(!/^\d{1,18}$/.test(req.params.id))throw error(400,'ID inválido.');return req.params.id;}
-app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.set('Cache-Control','no-store').json({ok:true,version:'4.0.0',storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
+app.get('/api/health',wrap(async(req,res)=>{await pool.query('SELECT 1');res.set('Cache-Control','no-store').json({ok:true,version:'4.3.0',storage:r2Ready?'configured':'not configured',gallery_max:MAX_IMAGES,banners:true,media_library:true});}));
 app.get('/api/settings',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM settings WHERE id=1')).rows[0])));
 app.get('/api/posts',wrap(async(req,res)=>{res.set('Cache-Control','no-store');res.json((await pool.query('SELECT * FROM visible_posts ORDER BY featured DESC, created_at DESC LIMIT 500')).rows.map(publicPost));}));
 accountSecurity.register(app,wrap);
@@ -405,13 +406,15 @@ app.get('/api/admin/system/status',auth,rateLimit({windowMs:60000,limit:10}),wra
  (SELECT active FROM (${musicSelect}) m) AS music_active,
  (SELECT enabled FROM beauty_assistant WHERE id=1) AS assistant_enabled,
  (SELECT enabled FROM gift_settings WHERE id=1) AS gifts_enabled,
+ (SELECT enabled FROM perfume_finder_settings WHERE id=1) AS perfume_finder_enabled,
+ (SELECT count(*)::int FROM perfume_profiles) AS perfume_profiles,
  (SELECT count(*)::int FROM visible_gift_collections) AS collections,
  (SELECT count(*)::int FROM testimonials WHERE status='pending') AS pending_reviews,
  (SELECT totp_cipher IS NOT NULL FROM admins WHERE id=$1) AS totp_enabled,
  (SELECT count(*)::int FROM admin_sessions s JOIN admins a ON a.id=s.admin_id AND a.session_version=s.session_version WHERE s.admin_id=$1 AND s.revoked_at IS NULL AND s.expires_at>now()) AS sessions,
  (SELECT count(DISTINCT key)::int FROM (${mediaUnion} UNION ALL SELECT audio_key,'audio',title,NULL,updated_at,false FROM ambient_music UNION ALL SELECT music_key,'audio',name,NULL,updated_at,false FROM all_seasonal_profiles) m WHERE key IS NOT NULL) AS media_references
  `,[req.admin.sub]);
- res.json({version:'4.0.0',checked_at:new Date().toISOString(),database:'reachable',query_ms:Date.now()-started,storage_configured:r2Ready,totp_independent_key:typeof env.TOTP_ENCRYPTION_KEY==='string'&&env.TOTP_ENCRYPTION_KEY.length>=32&&env.TOTP_ENCRYPTION_KEY!==env.JWT_SECRET,...r});
+ res.json({version:'4.3.0',checked_at:new Date().toISOString(),database:'reachable',query_ms:Date.now()-started,storage_configured:r2Ready,totp_independent_key:typeof env.TOTP_ENCRYPTION_KEY==='string'&&env.TOTP_ENCRYPTION_KEY.length>=32&&env.TOTP_ENCRYPTION_KEY!==env.JWT_SECRET,...r});
 }));
 
 app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(req,res)=>{
@@ -419,7 +422,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant','gift_settings','gift_collections','gift_collection_items']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant','gift_settings','gift_collections','gift_collection_items','perfume_finder_settings','perfume_profiles']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -487,6 +490,8 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
    (SELECT to_jsonb(t) FROM (${teamSelect}) t) AS team,
    (SELECT to_jsonb(m) FROM (${musicSelect}) m) AS music,
    (SELECT to_jsonb(a) FROM (${assistantSelect}) a) AS assistant,
+   (SELECT to_jsonb(f) FROM (${perfumeSettingsSelect}) f) AS perfume_settings,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(f)),'[]'::jsonb) FROM (${perfumeProfilesSelect}) f) AS perfume_profiles,
    (SELECT to_jsonb(g) FROM (${giftSettingsSelect}) g) AS gift_settings,
    (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY g.featured DESC,g.sort_order,g.id::bigint),'[]'::jsonb) FROM (${giftCollectionsSelect}) g) AS gift_collections
  `;
@@ -501,12 +506,14 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
   team:teamResponse(r.team),
   music:musicView(r.music,imageUrl),
   assistant:assistantView(r.assistant),
+  perfume_finder:{settings:perfumeSettingsView(r.perfume_settings),profiles:r.perfume_profiles},
   gifts:{settings:giftSettingsView(r.gift_settings),collections:r.gift_collections.map(g=>giftCollectionView(g,imageUrl))}
  });
 }));
 
 registerSeasons({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,r2,env,oneUpload});
 registerAssistant({app,pool,auth,wrap,error,str});
+registerPerfumeFinder({app,pool,auth,wrap,error,str});
 registerGifts({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,oneUpload});
 registerTestimonials({app,pool,auth,wrap,error,str,imageType});
 registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload});

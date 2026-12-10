@@ -360,3 +360,23 @@ BEGIN
   ALTER TABLE analytics_daily ADD CONSTRAINT analytics_daily_page_check CHECK(page IN ('home','catalog','magazine','memories','product','other','reels','team','gifts'));
  END IF;
 END $gifts_analytics$;
+
+-- V4.3 — Perfume Finder. Metadata is optional and never changes product content.
+CREATE TABLE IF NOT EXISTS perfume_finder_settings(
+ id integer PRIMARY KEY CHECK(id=1),
+ enabled boolean NOT NULL DEFAULT true,show_home boolean NOT NULL DEFAULT true,show_catalog boolean NOT NULL DEFAULT true,
+ title text NOT NULL DEFAULT 'Descubre tu perfume ideal' CHECK(length(title) BETWEEN 1 AND 80),
+ intro text NOT NULL DEFAULT 'Encuentra fragancias según tus gustos y la información disponible en el catálogo.' CHECK(length(intro) BETWEEN 1 AND 300),
+ max_results integer NOT NULL DEFAULT 4 CHECK(max_results BETWEEN 2 AND 6),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO perfume_finder_settings(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS perfume_profiles(
+ post_id bigint PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+ aromas text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK(aromas <@ ARRAY['citrus','woody','floral','sweet','herbal','aquatic','spicy','amber']::text[]),
+ audiences text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK(audiences <@ ARRAY['men','women','unisex']::text[]),
+ occasions text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK(occasions <@ ARRAY['daily','work','evening','special']::text[]),
+ source text NOT NULL CHECK(length(source) BETWEEN 5 AND 500),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(cardinality(aromas)+cardinality(audiences)+cardinality(occasions)>0)
+);

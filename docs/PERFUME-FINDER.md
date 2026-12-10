@@ -1,0 +1,2 @@
+# Perfume Finder V4.3
+La configuración global vive en perfume_finder_settings; perfume_profiles permite metadatos opcionales vinculados a posts. Las fichas requieren referencia de información y confirmación explícita. No se crean fichas ficticias. Solo se exponen características de posts comerciales vigentes en la categoría Perfumería. La referencia administrativa no se expone públicamente. Los resultados se calculan en el navegador y no guardan respuestas personales. El respaldo JSON incluye ambas tablas. Las consultas no confirman stock ni precios.
