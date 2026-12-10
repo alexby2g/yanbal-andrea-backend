@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { registerMusic } from './music.js';
+import { registerMusic, musicSelect, musicView } from './music.js';
 import { registerTestimonials } from './testimonials.js';
 import express from 'express';
 import cors from 'cors';
@@ -432,6 +432,32 @@ app.put('/api/admin/team',auth,wrap(async(req,res)=>{
  if(!row)throw error(409,'La configuración cambió. Recarga antes de guardar.');
  res.json(teamResponse(row));
 }));
+
+ // A single consistent public snapshot. No private fields, no persistent cache.
+app.get('/api/bootstrap',wrap(async(req,res)=>{
+ const query = `
+ SELECT
+   (SELECT to_jsonb(s) FROM settings s WHERE id=1) AS settings,
+   (SELECT to_jsonb(a) FROM (SELECT a.*,s.intro FROM site_appearance a JOIN settings s ON s.id=a.id WHERE a.id=1) a) AS appearance,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(p)||jsonb_build_object('id',p.id::text) ORDER BY p.featured DESC,p.created_at DESC),'[]'::jsonb) FROM (SELECT * FROM visible_posts ORDER BY featured DESC,created_at DESC LIMIT 500) p) AS posts,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(b)||jsonb_build_object('id',b.id::text) ORDER BY b.sort_order,b.id),'[]'::jsonb) FROM (SELECT * FROM banners WHERE active=true AND (target<>'product' OR EXISTS (SELECT 1 FROM visible_posts p WHERE p.id::text=banners.target_value)) ORDER BY sort_order,id LIMIT 40) b) AS banners,
+   (SELECT to_jsonb(s) FROM (${seasonSelect}) s) AS season,
+   (SELECT to_jsonb(t) FROM (${teamSelect}) t) AS team,
+   (SELECT to_jsonb(m) FROM (${musicSelect}) m) AS music
+ `;
+ const {rows:[r]}=await pool.query(query);
+ const timestamps=x=>({...x,created_at:new Date(x.created_at).toISOString(),updated_at:new Date(x.updated_at).toISOString()});
+ res.set('Cache-Control','no-store').json({
+  settings:r.settings,
+  posts:r.posts.map(p=>publicPost(timestamps(p))),
+  banners:r.banners.map(b=>publicBanner(timestamps(b))),
+  appearance:appearanceResponse(r.appearance,r.appearance.intro),
+  season:seasonView(r.season),
+  team:teamResponse(r.team),
+  music:musicView(r.music,imageUrl)
+ });
+}));
+
 registerTestimonials({app,pool,auth,wrap,error,str,imageType});
 registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload});
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));

@@ -16,9 +16,12 @@ function isMp3(buf){
  }
  return false;
 }
+export const musicSelect="SELECT m.*, (m.enabled AND m.audio_key IS NOT NULL AND (NOT m.seasonal_only OR EXISTS (SELECT 1 FROM seasonal_design s WHERE s.id=1 AND s.enabled AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN s.start_date AND s.end_date))) AS active FROM ambient_music m WHERE m.id=1";
+export function musicView(r,imageUrl,secure=false){return ({enabled:r.enabled,active:r.active,seasonal_only:r.seasonal_only,title:r.title,volume:r.volume,loop:r.loop,audio_url:(secure||r.active)?imageUrl(r.audio_key):null,revision:new Date(r.updated_at).toISOString()});}
+
 export function registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload}){
- const select="SELECT m.*, (m.enabled AND m.audio_key IS NOT NULL AND (NOT m.seasonal_only OR EXISTS (SELECT 1 FROM seasonal_design s WHERE s.id=1 AND s.enabled AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN s.start_date AND s.end_date))) AS active FROM ambient_music m WHERE m.id=1";
- const view=(r,secure=false)=>({enabled:r.enabled,active:r.active,seasonal_only:r.seasonal_only,title:r.title,volume:r.volume,loop:r.loop,audio_url:(secure||r.active)?imageUrl(r.audio_key):null,revision:new Date(r.updated_at).toISOString()});
+ const select=musicSelect;
+ const view=(r,secure=false)=>musicView(r,imageUrl,secure);
  const read=async()=> (await pool.query(select)).rows[0];
  const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:8*1024*1024,files:1,fields:1,fieldSize:2000,parts:3}}).single('audio');
  const parse=(req,res,next)=>upload(req,res,e=>e?next(error(400,'Selecciona un MP3 de hasta 8 MB.')):next());
