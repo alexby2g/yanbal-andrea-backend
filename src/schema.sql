@@ -84,3 +84,13 @@ BEGIN
  END IF;
 END
 $showcase$;
+
+-- Personalización visual: independiente de publicaciones y portadas.
+CREATE TABLE IF NOT EXISTS site_appearance (
+ id integer PRIMARY KEY CHECK (id=1),
+ data jsonb NOT NULL DEFAULT '{}'::jsonb,
+ logo_key text,
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(jsonb_typeof(data)='object')
+);
+INSERT INTO site_appearance(id) VALUES(1) ON CONFLICT DO NOTHING;

@@ -183,6 +183,47 @@ app.delete('/api/admin/banners/:id',auth,wrap(async(req,res)=>{
  try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');row=(await client.query('DELETE FROM banners WHERE id=$1 RETURNING image_key',[id(req)])).rows[0];if(!row)throw error(404,'Imagen de portada no encontrada.');await client.query('COMMIT');}catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
  await removeImage(row.image_key);res.status(204).end();
 }));
+
+// Appearance settings are isolated from commercial settings and existing content.
+const appearanceDefaults={"brand_suffix":"con Andrea","tagline":"BELLEZA · HISTORIAS · INSPIRACIÓN","welcome_kicker":"BIENVENIDOS A MI ESPACIO","welcome_description":"Soy Andrea. Este es un espacio para descubrir la belleza, compartir experiencias y celebrar cada logro de este camino junto a Yanbal.","catalog_button":"Descubrir el catálogo","memories_button":"Nuestra historia","catalog_title":"Haz de la belleza tu sello personal.","catalog_description":"Descubre aromas, texturas y pequeños detalles que hacen la diferencia.","memories_title":"Recuerdos, logros y momentos especiales.","memories_description":"Cada paso cuenta. Aquí celebramos las experiencias, reconocimientos, eventos y novedades que forman parte de nuestra historia.","contact_title":"Conversemos sobre belleza.","contact_description":"Consulta disponibilidad, precios y pedidos directamente con Andrea.","footer_text":"Espacio independiente de belleza y venta por catálogo.","accent":"#c64d32","dark":"#4a2c26","background":"#fdfaf6","hero_start":"#fff8ef","hero_end":"#f4dfce","show_benefits":true,"show_links":true,"show_products":true,"show_promotions":true,"show_memories":true,"show_contact":true,"autoplay":true,"motion":true};
+const appearanceTextLimits={"brand_suffix":40,"tagline":100,"welcome_kicker":80,"welcome_description":600,"catalog_button":40,"memories_button":40,"catalog_title":160,"catalog_description":500,"memories_title":160,"memories_description":500,"contact_title":160,"contact_description":500,"footer_text":250};
+const appearanceUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:4,fieldSize:16000,parts:6}}).single('logo');
+function appearanceResponse(row,intro){
+ return {...appearanceDefaults,...row.data,welcome_title:intro,logo_url:imageUrl(row.logo_key)||'/brand/yanbal.webp',custom_logo:!!row.logo_key,revision:new Date(row.updated_at).toISOString()};
+}
+function validateAppearance(raw){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))throw error(400,'Personalización inválida.');
+ const data={};
+ for(const [k,max] of Object.entries(appearanceTextLimits))data[k]=str(raw[k],max,!['brand_suffix','tagline','welcome_kicker','footer_text'].includes(k));
+ for(const k of ['accent','dark','background','hero_start','hero_end']){
+  if(typeof raw[k]!=='string'||!/^#[0-9a-f]{6}$/i.test(raw[k]))throw error(400,'Color inválido.');data[k]=raw[k].toLowerCase();
+ }
+ for(const k of ['show_benefits','show_links','show_products','show_promotions','show_memories','show_contact','autoplay','motion']){
+  if(typeof raw[k]!=='boolean')throw error(400,'Opción de personalización inválida.');data[k]=raw[k];
+ }
+ return data;
+}
+app.get('/api/appearance',wrap(async(req,res)=>{
+ const row=(await pool.query('SELECT a.*,s.intro FROM site_appearance a JOIN settings s ON s.id=a.id WHERE a.id=1')).rows[0];
+ res.set('Cache-Control','no-store').json(appearanceResponse(row,row.intro));
+}));
+app.put('/api/admin/appearance',auth,appearanceUpload,wrap(async(req,res)=>{
+ let raw;try{raw=JSON.parse(req.body.data);}catch{throw error(400,'Datos de personalización inválidos.');}
+ const data=validateAppearance(raw),intro=str(raw.welcome_title,200,true);
+ const revision=str(req.body.revision,50,true),resetLogo=bool(req.body.reset_logo);
+ if(resetLogo&&req.file)throw error(400,'Elige un solo cambio de logo.');
+ const key=await saveImage(req.file);let previous,row,client;
+ try{
+  client=await pool.connect();await client.query('BEGIN');
+  previous=(await client.query('SELECT * FROM site_appearance WHERE id=1 FOR UPDATE')).rows[0];
+  if(new Date(previous.updated_at).toISOString()!==revision)throw error(409,'La personalización cambió. Recarga el módulo y vuelve a editar.');
+  row=(await client.query('UPDATE site_appearance SET data=$1::jsonb,logo_key=$2,updated_at=now() WHERE id=1 RETURNING *',[JSON.stringify(data),resetLogo?null:key||previous.logo_key])).rows[0];
+  await client.query('UPDATE settings SET intro=$1 WHERE id=1',[intro]);
+  await client.query('COMMIT');
+ }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await removeImage(key);throw e;}finally{client?.release();}
+ if(previous.logo_key&&previous.logo_key!==row.logo_key)await removeImage(previous.logo_key);
+ res.json(appearanceResponse(row,intro));
+}));
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: máximo 8 imágenes, cada una de hasta 5 MB.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
 await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
