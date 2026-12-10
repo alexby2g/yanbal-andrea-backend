@@ -208,3 +208,22 @@ ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_garland boolean NOT N
 ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_lights boolean NOT NULL DEFAULT true;
 ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_background boolean NOT NULL DEFAULT true;
 ALTER TABLE seasonal_design ADD COLUMN IF NOT EXISTS decor_level text NOT NULL DEFAULT 'balanced' CHECK(decor_level IN ('subtle','balanced','festive'));
+
+-- V3.4: opiniones moderadas; las fotografías permanecen privadas hasta aprobarse.
+CREATE TABLE IF NOT EXISTS testimonials (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ product_id bigint REFERENCES posts(id) ON DELETE RESTRICT,
+ display_name text NOT NULL CHECK(char_length(display_name) BETWEEN 2 AND 60),
+ rating smallint NOT NULL CHECK(rating BETWEEN 1 AND 5),
+ comment text NOT NULL CHECK(char_length(comment) BETWEEN 10 AND 800),
+ consent_at timestamptz NOT NULL DEFAULT now(),
+ photo bytea,
+ photo_type text CHECK(photo_type IN ('image/jpeg','image/png','image/webp')),
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','archived')),
+ featured boolean NOT NULL DEFAULT false CHECK(NOT featured OR status='approved'),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK((photo IS NULL AND photo_type IS NULL) OR (photo IS NOT NULL AND photo_type IS NOT NULL AND octet_length(photo)<=1048576))
+);
+CREATE INDEX IF NOT EXISTS testimonials_status_idx ON testimonials(status,featured DESC,id DESC);
+CREATE INDEX IF NOT EXISTS testimonials_product_idx ON testimonials(product_id,status,id DESC);

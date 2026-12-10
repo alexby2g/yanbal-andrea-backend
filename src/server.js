@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { registerTestimonials } from './testimonials.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -376,7 +377,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -430,6 +431,7 @@ app.put('/api/admin/team',auth,wrap(async(req,res)=>{
  if(!row)throw error(409,'La configuración cambió. Recarga antes de guardar.');
  res.json(teamResponse(row));
 }));
+registerTestimonials({app,pool,auth,wrap,error,str,imageType});
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));
 app.use((e,req,res,next)=>{if(e instanceof multer.MulterError)return res.status(400).json({error:'Carga inválida: publicaciones hasta 8 fotos de 5 MB cada una; biblioteca hasta 25 MB por video.'});if(e.status&&e.status<500)return res.status(e.status).json({error:e.message});if(e.status===503)return res.status(503).json({error:e.message});console.error('Error API',e.code||e.name);res.status(500).json({error:'No se pudo completar la operación.'});});
 await pool.query(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
