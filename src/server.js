@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { registerMusic, musicSelect, musicView } from './music.js';
 import {registerSeasons,seasonSelect,seasonView as renderSeason} from './seasons.js';
+import {registerAssistant,assistantSelect,assistantView} from './assistant.js';
 import { registerTestimonials } from './testimonials.js';
 import express from 'express';
 import cors from 'cors';
@@ -379,7 +380,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const snapshot={format:'yanbal-andrea-backup-v1',created_at:new Date().toISOString(),scope:'database-content-and-media-references',media_included:false};
   // Fixed allowlist, never export administrators, credentials, JWTs or password hashes.
-  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control']){
+  for(const table of ['posts','campaigns','banners','settings','site_appearance','media_assets','analytics_daily','admin_audit','seasonal_design','team_page','testimonials','ambient_music','seasonal_profiles','seasonal_control','beauty_assistant']){
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
@@ -444,7 +445,8 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
    (SELECT COALESCE(jsonb_agg(to_jsonb(b)||jsonb_build_object('id',b.id::text) ORDER BY b.sort_order,b.id),'[]'::jsonb) FROM (SELECT * FROM banners WHERE active=true AND (target<>'product' OR EXISTS (SELECT 1 FROM visible_posts p WHERE p.id::text=banners.target_value)) ORDER BY sort_order,id LIMIT 40) b) AS banners,
    (SELECT to_jsonb(s) FROM (${seasonSelect}) s) AS season,
    (SELECT to_jsonb(t) FROM (${teamSelect}) t) AS team,
-   (SELECT to_jsonb(m) FROM (${musicSelect}) m) AS music
+   (SELECT to_jsonb(m) FROM (${musicSelect}) m) AS music,
+   (SELECT to_jsonb(a) FROM (${assistantSelect}) a) AS assistant
  `;
  const {rows:[r]}=await pool.query(query);
  const timestamps=x=>({...x,created_at:new Date(x.created_at).toISOString(),updated_at:new Date(x.updated_at).toISOString()});
@@ -455,11 +457,13 @@ app.get('/api/bootstrap',wrap(async(req,res)=>{
   appearance:appearanceResponse(r.appearance,r.appearance.intro),
   season:seasonView(r.season),
   team:teamResponse(r.team),
-  music:musicView(r.music,imageUrl)
+  music:musicView(r.music,imageUrl),
+  assistant:assistantView(r.assistant)
  });
 }));
 
 registerSeasons({app,pool,auth,wrap,error,str,campaignDate,saveImage,removeImage,imageUrl,r2,env,oneUpload});
+registerAssistant({app,pool,auth,wrap,error,str});
 registerTestimonials({app,pool,auth,wrap,error,str,imageType});
 registerMusic({app,pool,auth,wrap,error,str,r2,env,imageUrl,removeImage,oneUpload});
 app.use((req,res)=>res.status(404).json({error:'Ruta no encontrada.'}));

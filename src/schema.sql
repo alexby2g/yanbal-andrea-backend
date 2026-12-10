@@ -284,3 +284,16 @@ CREATE OR REPLACE VIEW effective_season AS
  WHERE NOT p.archived AND ((c.mode='manual' AND p.id=c.profile_id) OR
  (c.mode='auto' AND p.enabled AND (now() AT TIME ZONE 'America/La_Paz')::date BETWEEN p.start_date AND p.end_date))
  ORDER BY p.priority DESC,p.start_date DESC,p.id DESC LIMIT 1;
+
+-- V3.7: guided catalogue assistant, no external AI or conversation storage.
+CREATE TABLE IF NOT EXISTS beauty_assistant (
+ id smallint PRIMARY KEY CHECK(id=1),
+ enabled boolean NOT NULL DEFAULT true,
+ title text NOT NULL DEFAULT 'Asistente de belleza' CHECK(char_length(title) BETWEEN 1 AND 80),
+ greeting text NOT NULL DEFAULT '¡Hola! Encuentra una opción para ti o un detalle especial. ¿Qué estás buscando?' CHECK(char_length(greeting) BETWEEN 1 AND 300),
+ show_floating boolean NOT NULL DEFAULT true,
+ show_home boolean NOT NULL DEFAULT true,
+ max_results smallint NOT NULL DEFAULT 4 CHECK(max_results BETWEEN 2 AND 6),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO beauty_assistant(id) VALUES(1) ON CONFLICT DO NOTHING;
