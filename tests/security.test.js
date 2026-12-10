@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {base32,decode32,totp,matchStep,newSecret,securityCrypto} from '../src/security-crypto.js';
+const secret=base32(Buffer.from('12345678901234567890'));
+test('RFC 6238 SHA1 vectors truncated to six digits',()=>{for(const [sec,code] of [[59,'287082'],[1111111109,'081804'],[1111111111,'050471'],[1234567890,'005924'],[2000000000,'279037'],[20000000000,'353130']])assert.equal(totp(secret,Math.floor(sec/30)),code);});
+test('base32 roundtrip',()=>assert.equal(base32(decode32(secret)),secret));
+test('reject replay',()=>assert.equal(matchStep(secret,'287082',1,59000),null));
+test('accept valid code within one step',()=>assert.equal(matchStep(secret,'287082',-1,61000),1));
+test('reject bad and expired code',()=>{assert.equal(matchStep(secret,'abcdef',-1,59000),null);assert.equal(matchStep(secret,'287082',-1,150000),null);});
+test('encrypt and decrypt with different IVs',()=>{const c=securityCrypto('test-only-key-32-characters-minimum');const s=newSecret(),a=c.seal(s),b=c.seal(s);assert.equal(c.open(a),s);assert.notEqual(a,b);});
+test('wrong key and modified authentication tag rejected',()=>{const c=securityCrypto('test-only-key-32-characters-minimum');const sealed=c.seal(secret);assert.throws(()=>securityCrypto('a-different-test-key').open(sealed));const parts=sealed.split('.');const tag=Buffer.from(parts[2],'base64url');tag[0]^=1;parts[2]=tag.toString('base64url');assert.throws(()=>c.open(parts.join('.')));});
+test('recovery codes are unique and normalized',()=>{const c=securityCrypto('test-only-key-32-characters-minimum');const codes=c.recovery();assert.equal(new Set(codes).size,10);assert.equal(c.digest(codes[0]),c.digest(codes[0].toLowerCase().replaceAll('-',' ')));assert.notEqual(c.digest(codes[0]),codes[0]);});

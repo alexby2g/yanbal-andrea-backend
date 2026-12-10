@@ -11,7 +11,7 @@ import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import {createAccountSecurity} from './account-security.js';
 import pg from 'pg';
-import { S3Client, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 const env=process.env;
@@ -276,6 +276,7 @@ app.post('/api/admin/media',auth,rateLimit({windowMs:60000,limit:20}),oneUpload,
 }));
 app.delete('/api/admin/media',auth,wrap(async(req,res)=>{
  const key=str(req.body.key,200,true);
+ if((await pool.query('SELECT 1 FROM ('+mediaUnion+') m WHERE key=$1 AND NOT owned LIMIT 1',[key])).rowCount)throw error(409,'Este archivo tiene referencias activas o archivadas. No se puede eliminar.');
  const row=(await pool.query('DELETE FROM media_assets WHERE object_key=$1 RETURNING object_key',[key])).rows[0];
  if(!row)throw error(404,'Solo se pueden eliminar archivos propios de la biblioteca.');
  await removeImage(row.object_key);res.status(204).end();
@@ -376,6 +377,20 @@ app.get('/api/admin/audit',auth,wrap(async(req,res)=>{
  const rows=(await pool.query("SELECT id,resource,action,record_id,label,created_at FROM admin_audit WHERE created_at>=now()-($1::int*interval '1 day') ORDER BY id DESC LIMIT 500",[days])).rows;
  res.json(rows);
 }));
+// Read-only verification of known media references. No upload or public backup objects.
+app.get('/api/admin/security/media-check',auth,rateLimit({windowMs:60000,limit:6}),wrap(async(req,res)=>{
+ if(!r2)throw error(503,'Almacenamiento no configurado.');
+ const offset=Number(req.query.offset||0);if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw error(400,'Página inválida.');
+ const refSql="SELECT DISTINCT key FROM ("+mediaUnion+" UNION ALL SELECT audio_key,'audio',title,NULL,updated_at,false FROM ambient_music UNION ALL SELECT music_key,'audio',name,NULL,updated_at,false FROM all_seasonal_profiles) m WHERE key IS NOT NULL";
+ const {rows}=await pool.query('SELECT key,count(*) OVER()::int AS total FROM ('+refSql+') x ORDER BY key LIMIT 20 OFFSET $1',[offset]);
+ const results=[];
+ for(let i=0;i<rows.length;i+=4){const batch=await Promise.all(rows.slice(i,i+4).map(async({key})=>{
+  try{const head=await r2.send(new HeadObjectCommand({Bucket:env.R2_BUCKET,Key:key}),{abortSignal:AbortSignal.timeout(8000)});return {key,status:'ok',bytes:head.ContentLength??null};}
+  catch(e){const code=e?.$metadata?.httpStatusCode;return {key,status:code===404?'missing':'unknown'};}
+ }));results.push(...batch);}
+ res.json({offset,total:rows[0]?.total??offset,items:results,next:rows.length===20&&offset+20<rows[0].total?offset+20:null});
+}));
+
 app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(req,res)=>{
  const client=await pool.connect();try{
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
