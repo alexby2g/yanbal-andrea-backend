@@ -103,9 +103,10 @@ app.put('/api/admin/settings',auth,wrap(async(req,res)=>{const b=req.body;const 
 
 const bannerUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:12,fieldSize:5000,parts:14}}).single('image');
 function publicBanner(row){
- const {image_key,bundled,...data}=row;
- return {...data,image_url:bundled?'/brand/perfumes.webp':imageUrl(image_key)};
+ const {image_key,bundled,asset_slot,...data}=row;
+ return {...data,image_url:bundled?(asset_slot?'/brand/perfume-'+asset_slot+'.svg':'/brand/perfumes.webp'):imageUrl(image_key)};
 }
+function bannerLayout(v,fallback='tile'){const mode=v===undefined?fallback:str(v,10,true);if(!['wide','tile'].includes(mode))throw error(400,'Formato de imagen inválido.');return mode;}
 async function bannerData(b){
  const placement=str(b.placement,15,true),target=str(b.target,20,true);
  if(!['home','catalog','both'].includes(placement))throw error(400,'Ubicación inválida.');
@@ -122,16 +123,34 @@ async function bannerData(b){
 app.get('/api/banners',wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM banners WHERE active=true ORDER BY sort_order,id LIMIT 40')).rows.map(publicBanner))));
 app.get('/api/admin/banners',auth,wrap(async(req,res)=>res.json((await pool.query('SELECT * FROM banners ORDER BY sort_order,id')).rows.map(publicBanner))));
 app.post('/api/admin/banners',auth,bannerUpload,wrap(async(req,res)=>{
- const values=await bannerData(req.body);
+ const values=await bannerData(req.body),layout=bannerLayout(req.body.layout);
  if(!req.file)throw error(400,'Selecciona una fotografía.');
  const key=await saveImage(req.file);let row,client;
  try{
   client=await pool.connect();await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');
   if(Number((await client.query('SELECT count(*) AS n FROM banners')).rows[0].n)>=30)throw error(400,'Máximo 30 imágenes de portada. Elimina alguna antes de añadir más.');
-  row=(await client.query('INSERT INTO banners(alt_text,title,subtitle,button_text,placement,target,target_value,active,image_key,sort_order) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT COALESCE(max(sort_order),-1)+1 FROM banners)) RETURNING *',[...values,key])).rows[0];
+  row=(await client.query('INSERT INTO banners(alt_text,title,subtitle,button_text,placement,target,target_value,active,image_key,layout,sort_order) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,(SELECT COALESCE(max(sort_order),-1)+1 FROM banners)) RETURNING *',[...values,key,layout])).rows[0];
   await client.query('COMMIT');
  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await removeImage(key);throw e;}finally{client?.release();}
  res.status(201).json(publicBanner(row));
+}));
+const batchBannerUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:8,fields:1,fieldSize:24000,parts:10}}).array('images',8);
+app.post('/api/admin/banners/batch',auth,batchBannerUpload,wrap(async(req,res)=>{
+ let entries;try{entries=JSON.parse(req.body.entries);}catch{throw error(400,'Datos de las imágenes inválidos.');}
+ const files=req.files||[];
+ if(!Array.isArray(entries)||!files.length||files.length>8||entries.length!==files.length||entries.some(x=>!x||typeof x!=='object'||Array.isArray(x)))throw error(400,'Selecciona entre 1 y 8 fotografías con sus descripciones.');
+ const values=await Promise.all(entries.map(async entry=>[...await bannerData(entry),bannerLayout(entry.layout)]));
+ for(const f of files)imageType(f.buffer);
+ const created=[];let client,rows=[];
+ try{
+  for(const file of files)created.push(await saveImage(file));
+  client=await pool.connect();await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(710242)');
+  if(Number((await client.query('SELECT count(*) AS n FROM banners')).rows[0].n)+files.length>30)throw error(400,'El total no puede superar 30 imágenes de portada.');
+  let order=Number((await client.query('SELECT COALESCE(max(sort_order),-1) AS n FROM banners')).rows[0].n)+1;
+  for(let i=0;i<files.length;i++){const [layout]=values[i].slice(-1);const row=(await client.query('INSERT INTO banners(alt_text,title,subtitle,button_text,placement,target,target_value,active,image_key,layout,sort_order) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',[...values[i].slice(0,-1),created[i],layout,order++])).rows[0];rows.push(row);}
+  await client.query('COMMIT');
+ }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await cleanupKeys(created);throw e;}finally{client?.release();}
+ res.status(201).json(rows.map(publicBanner));
 }));
 app.put('/api/admin/banners/order',auth,wrap(async(req,res)=>{
  const ids=req.body.ids;
@@ -153,7 +172,7 @@ app.put('/api/admin/banners/:id',auth,bannerUpload,wrap(async(req,res)=>{
   previous=(await client.query('SELECT * FROM banners WHERE id=$1 FOR UPDATE',[bannerId])).rows[0];
   if(!previous)throw error(404,'Imagen de portada no encontrada.');
   if(req.body.revision&&req.body.revision!==new Date(previous.updated_at).toISOString())throw error(409,'La imagen cambió. Actualiza la lista y vuelve a editar.');
-  row=(await client.query('UPDATE banners SET alt_text=$1,title=$2,subtitle=$3,button_text=$4,placement=$5,target=$6,target_value=$7,active=$8,image_key=$9,bundled=$10,updated_at=now() WHERE id=$11 RETURNING *',[...values,key||previous.image_key,key?false:previous.bundled,bannerId])).rows[0];
+  row=(await client.query('UPDATE banners SET alt_text=$1,title=$2,subtitle=$3,button_text=$4,placement=$5,target=$6,target_value=$7,active=$8,image_key=$9,bundled=$10,layout=$11,asset_slot=$12,updated_at=now() WHERE id=$13 RETURNING *',[...values,key||previous.image_key,key?false:previous.bundled,bannerLayout(req.body.layout,previous.layout),key?0:previous.asset_slot,bannerId])).rows[0];
   await client.query('COMMIT');
  }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});await removeImage(key);throw e;}finally{client?.release();}
  if(key&&previous.image_key!==key)await removeImage(previous.image_key);

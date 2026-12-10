@@ -61,3 +61,26 @@ BEGIN
  END IF;
 END
 $migration$;
+
+-- Escaparate de fotos independientes. Conservar el banner original como opción oculta.
+DO $showcase$
+DECLARE original banners%ROWTYPE;
+BEGIN
+ PERFORM pg_advisory_xact_lock(710242);
+ IF NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='banners' AND column_name='layout') THEN
+  ALTER TABLE banners ADD COLUMN layout text NOT NULL DEFAULT 'tile' CHECK(layout IN ('tile','wide'));
+  ALTER TABLE banners ADD COLUMN asset_slot integer NOT NULL DEFAULT 0 CHECK(asset_slot BETWEEN 0 AND 3);
+  UPDATE banners SET layout='wide';
+  SELECT * INTO original FROM banners WHERE bundled=true AND active=true AND title='' AND subtitle='' AND button_text='' AND alt_text='Colección de perfumes Yanbal: OHM Black, 43°N y Ccori' ORDER BY id LIMIT 1;
+  IF FOUND AND (SELECT count(*) FROM banners)<=27 THEN
+   UPDATE banners SET active=false WHERE id=original.id;
+   UPDATE banners SET sort_order=sort_order+3 WHERE sort_order>original.sort_order;
+   INSERT INTO banners(alt_text,placement,target,target_value,bundled,active,sort_order,layout,asset_slot)
+   VALUES
+    ('OHM Black',original.placement,original.target,original.target_value,true,true,original.sort_order+1,'tile',1),
+    ('43°N Parallel',original.placement,original.target,original.target_value,true,true,original.sort_order+2,'tile',2),
+    ('Ccori Parfum',original.placement,original.target,original.target_value,true,true,original.sort_order+3,'tile',3);
+  END IF;
+ END IF;
+END
+$showcase$;
