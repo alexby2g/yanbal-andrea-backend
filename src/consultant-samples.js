@@ -2,7 +2,7 @@ import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 export const sampleSummarySelect="SELECT enabled,show_home,show_catalog,title,intro,(SELECT count(*)::int FROM consultant_samples WHERE published) AS count FROM consultant_sample_settings WHERE id=1";
 const publicFields="code,group_name,section,title,presentation,sort_order,photo IS NOT NULL AS has_photo";
-const adminFields=publicFields+",published,updated_at";
+const adminFields=publicFields+",published,date_trunc('milliseconds',updated_at) AS updated_at";
 const sections={Perfumes:['Femeninos','Masculinos'],Piel:['Cuidado personal','Tratamiento'],Solares:['Protección solar']};
 const codeOK=c=>typeof c==='string'&&/^\d{5}$/.test(c);
 export function photoType(b){
@@ -13,7 +13,7 @@ export function photoType(b){
 }
 export function sampleFileCode(name){return String(name||'').match(/^(\d{5})(?:[_. -]|$)/)?.[1]||null;}
 export function registerSamples({app,pool,auth,wrap,error,str,oneUpload}){
- const read=async()=>{const {rows:[r]}=await pool.query("SELECT (SELECT to_jsonb(s) FROM consultant_sample_settings s WHERE id=1) AS settings,(SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.sort_order,x.code),'[]'::jsonb) FROM (SELECT "+adminFields+" FROM consultant_samples) x) AS samples,(SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY group_name),'[]'::jsonb) FROM consultant_sample_rates r) AS rates");return r;};
+ const read=async()=>{const {rows:[r]}=await pool.query("SELECT (SELECT to_jsonb(s)||jsonb_build_object('updated_at',date_trunc('milliseconds',s.updated_at)) FROM consultant_sample_settings s WHERE id=1) AS settings,(SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.sort_order,x.code),'[]'::jsonb) FROM (SELECT "+adminFields+" FROM consultant_samples) x) AS samples,(SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY group_name),'[]'::jsonb) FROM consultant_sample_rates r) AS rates");return r;};
  const tx=async work=>{const c=await pool.connect();try{await c.query('BEGIN');const r=await work(c);await c.query('COMMIT');return r;}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}};
  const audit=(c,action,id,label)=>c.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('consultant_samples',$1,$2,$3)",[action,id,label]);
  const upload=multer({storage:multer.memoryStorage(),limits:{files:32,fileSize:1048576,fields:0,parts:32}}).array('images',32);
