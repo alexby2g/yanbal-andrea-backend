@@ -233,7 +233,7 @@ app.put('/api/admin/appearance',auth,appearanceUpload,wrap(async(req,res)=>{
  res.json(appearanceResponse(row,intro));
 }));
 // Media library: existing assets are read-only; reuse creates independent copies.
-const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL UNION ALL SELECT k,'image','Diseño de temporada',NULL,updated_at,false FROM seasonal_design CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key]) k WHERE k IS NOT NULL";
+const mediaUnion="SELECT object_key AS key,kind,title,bytes,created_at,true AS owned FROM media_assets UNION ALL SELECT k,'image',p.title,NULL,p.created_at,false FROM posts p CROSS JOIN LATERAL unnest(CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys ELSE ARRAY[p.image_key] END) k WHERE k IS NOT NULL UNION ALL SELECT video_key,'video',title,NULL,created_at,false FROM posts WHERE video_key IS NOT NULL UNION ALL SELECT image_key,'image',alt_text,NULL,created_at,false FROM banners WHERE image_key IS NOT NULL UNION ALL SELECT logo_key,'image','Logo',NULL,updated_at,false FROM site_appearance WHERE logo_key IS NOT NULL UNION ALL SELECT k,'image','Diseño de temporada',NULL,updated_at,false FROM seasonal_design CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key]) k WHERE k IS NOT NULL UNION ALL SELECT k,'image',name,NULL,updated_at,false FROM all_seasonal_profiles CROSS JOIN LATERAL unnest(ARRAY[hero_key,portrait_key,square_key,background_key,top_key,side_key]) k WHERE k IS NOT NULL";
 function mediaResponse(row){return {...row,url:imageUrl(row.key)};}
 async function copyMedia(key,kind,db=pool){
  if(!r2)throw error(503,'Almacenamiento no configurado.');
@@ -383,7 +383,7 @@ app.get('/api/admin/backup',auth,rateLimit({windowMs:60000,limit:5}),wrap(async(
    const expression=table==='posts'?"to_jsonb(t)-'price'-'old_price'":"to_jsonb(t)";
    snapshot[table]=(await client.query("SELECT COALESCE(jsonb_agg("+expression+"),'[]'::jsonb) AS items FROM "+table+" t")).rows[0].items;
   }
-  snapshot.media=(await client.query('SELECT DISTINCT key FROM ('+mediaUnion+' UNION ALL SELECT audio_key,\'audio\',title,NULL,updated_at,false FROM ambient_music) m WHERE key IS NOT NULL ORDER BY key')).rows.map(r=>({key:r.key,url:imageUrl(r.key)}));
+  snapshot.media=(await client.query('SELECT DISTINCT key FROM ('+mediaUnion+' UNION ALL SELECT audio_key,\'audio\',title,NULL,updated_at,false FROM ambient_music UNION ALL SELECT music_key,\'audio\',name,NULL,updated_at,false FROM all_seasonal_profiles) m WHERE key IS NOT NULL ORDER BY key')).rows.map(r=>({key:r.key,url:imageUrl(r.key)}));
   await client.query('COMMIT');
   await client.query("INSERT INTO admin_audit(resource,action,record_id,label) VALUES('backup','export',$1,'Exportación de contenido y referencias multimedia')",[req.admin.sub]);
   res.set('Cache-Control','no-store').json(snapshot);

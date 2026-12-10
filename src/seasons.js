@@ -20,6 +20,7 @@ export function registerSeasons({app,pool,auth,wrap,error,str,campaignDate,saveI
  const table=id=>Number(id)===1?'seasonal_design':'seasonal_profiles';
  const read=async()=>{const [p,c]=await Promise.all([pool.query(select+' ORDER BY archived, start_date DESC,id DESC'),pool.query('SELECT * FROM seasonal_control WHERE id=1')]);return {profiles:p.rows.map(profileView),control:{mode:c.rows[0].mode,profile_id:c.rows[0].profile_id,revision:new Date(c.rows[0].updated_at).toISOString()}};};
  app.get('/api/admin/seasons',auth,wrap(async(req,res)=>res.json(await read())));
+ app.get('/api/admin/seasons/history',auth,wrap(async(req,res)=>{const {rows}=await pool.query("SELECT id,resource,action,record_id,label,created_at FROM admin_audit WHERE resource IN ('seasonal_design','seasonal_profiles','seasonal_control') ORDER BY id DESC LIMIT 100");res.json(rows);}));
  app.put('/api/admin/seasons/control',auth,wrap(async(req,res)=>{
   const b=req.body||{};if(!['auto','manual','off'].includes(b.mode)||!Number.isFinite(Date.parse(b.revision)))throw error(400,'Modo inválido.');
   const client=await pool.connect();try{await client.query('BEGIN');
