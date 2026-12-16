@@ -24,7 +24,7 @@ const r2Ready=['R2_ACCOUNT_ID','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_BUC
 const r2=r2Ready?new S3Client({region:'auto',endpoint:`https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,credentials:{accessKeyId:env.R2_ACCESS_KEY_ID,secretAccessKey:env.R2_SECRET_ACCESS_KEY}}):null;
 const app=express(); app.disable('x-powered-by'); if(env.RENDER) app.set('trust proxy',1);
 app.use(helmet());
-const allowed=env.FRONTEND_ORIGINS.split(',').map(x=>x.trim().replace(/\/$/,''));
+const allowed=[...new Set([...env.FRONTEND_ORIGINS.split(',').map(x=>x.trim().replace(/\/$/,'')), 'https://yanbal-andrea.vercel.app', 'https://yambalcontigo.vercel.app'])];
 app.use(cors({origin:(origin,cb)=>cb(null,!origin||allowed.includes(origin)),methods:['GET','POST','PUT','DELETE','OPTIONS']}));
 app.use(express.json({limit:'64kb'}));
 const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
